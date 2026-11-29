@@ -7,12 +7,10 @@ package t3
 // Подключение: одноразовый тикет POST /api/auth/websocket-ticket (тем же
 // токеном) → /ws?orchestrationProtocol=2&wsTicket=….
 //
-// Сообщение в тред — команда message.dispatch с deliveryIntent "auto":
-// сервер сам смотрит на тред — спит → начинает ход (start_immediately),
-// идёт и провайдер умеет безопасный active steering → инжектит в текущий ход
-// (steer_active, агент видит сразу без прерывания), иначе (например,
-// Antigravity с supportsActiveSteering=false) → ставит в очередь
-// (queue_after_active), не прерывая работу.
+// Сообщение в тред — команда message.dispatch с dispatchMode "queue_after_active"
+// без deliveryIntent: при простое тред сразу начинает ход, а при активном ходе
+// или ожидании ask_question/approval уведомление встаёт в очередь без steer_active
+// (в текущем T3 Code active steering при открытом ask_question вешает Antigravity).
 //
 // База десктопа — statev2.sqlite. Сессия Claude у треда —
 // orchestration_v2_projection_provider_threads.payload_json
@@ -184,9 +182,8 @@ func threadOpenV2(ctx context.Context, path, thread string) error {
 	}
 }
 
-// sendV2 — сообщение text в тред: при простое начинает ход, в идущий ход
-// инжектит без прерывания (если провайдер умеет active steering) или ставит
-// в очередь.
+// sendV2 — сообщение text в тред: при простое начинает ход, при активном ходе
+// или ожидании ответа ставит в очередь (queue_after_active) без steer_active.
 func (e *Env) sendV2(ctx context.Context, thread, text string) error {
 	return e.dispatchV2(ctx, map[string]any{
 		"type":           "message.dispatch",
@@ -197,9 +194,7 @@ func (e *Env) sendV2(ctx context.Context, thread, text string) error {
 		"messageId":      randomID(),
 		"text":           text,
 		"attachments":    []any{},
-		"deliveryIntent": "auto",
-		// без deliveryIntent (старый сервер) — просто начать ход
-		"dispatchMode": map[string]string{"type": "start_immediately"},
+		"dispatchMode":   map[string]string{"type": "queue_after_active"},
 	})
 }
 

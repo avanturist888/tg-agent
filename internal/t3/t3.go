@@ -105,9 +105,9 @@ func find(ctx context.Context) (*install, error) {
 
 // SendThread — отправить text напрямую в известный тред локального T3 Code:
 // на протоколе 2 — проверяет, что тред открыт, и шлёт message.dispatch с
-// deliveryIntent "auto" (инжектит без прерывания, если провайдер умеет
-// active steering, иначе ставит в очередь; при простое начинает ход), на
-// протоколе 1 — thread.turn.start (без обхода Busy).
+// dispatchMode "queue_after_active" (при простое начинает ход, при активном
+// ходе или ожидании ask_question/approval ставит в очередь без steer_active),
+// на протоколе 1 — thread.turn.start (без обхода Busy).
 func SendThread(ctx context.Context, tokenPath, thread, text string) error {
 	if strings.TrimSpace(thread) == "" {
 		return NoThread

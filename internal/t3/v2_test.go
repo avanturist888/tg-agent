@@ -133,8 +133,9 @@ func TestSendV2(t *testing.T) {
 	}
 	cmd := <-got
 	mode, _ := cmd["dispatchMode"].(map[string]any)
+	_, hasIntent := cmd["deliveryIntent"]
 	if cmd["type"] != "message.dispatch" || cmd["threadId"] != "th-1" || cmd["text"] != "привет" ||
-		cmd["deliveryIntent"] != "auto" || mode["type"] != "start_immediately" || cmd["commandId"] == "" || cmd["messageId"] == "" {
+		hasIntent || mode["type"] != "queue_after_active" || cmd["commandId"] == "" || cmd["messageId"] == "" {
 		t.Fatalf("команда: %v", cmd)
 	}
 }
@@ -269,8 +270,9 @@ func TestSendThread(t *testing.T) {
 	}
 	cmd := <-got
 	mode, _ := cmd["dispatchMode"].(map[string]any)
+	_, hasIntent := cmd["deliveryIntent"]
 	if cmd["type"] != "message.dispatch" || cmd["threadId"] != "mcp:target" || cmd["text"] != "привет напрямую" ||
-		cmd["deliveryIntent"] != "auto" || mode["type"] != "start_immediately" {
+		hasIntent || mode["type"] != "queue_after_active" {
 		t.Fatalf("неожиданная команда: %v", cmd)
 	}
 
