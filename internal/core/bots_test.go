@@ -180,8 +180,8 @@ func TestRunBotOpRevoke(t *testing.T) {
 func TestRunBotOpRefused(t *testing.T) {
 	s := botTestEnv(t)
 	f := &fakeBotFather{answers: map[string]string{
-		"/newbot":   "Alright, a new bot. How are we going to call it?",
-		"Имя":       "Good. Now let's choose a username for your bot.",
+		"/newbot":   "Alright, a new bot. How are we going to call it? Please choose a name for your bot.",
+		"Имя":       "Good. Now let's choose a username for your bot. It must end in `bot`. Like this, for example: TetrisBot or tetris_bot. With Telegram Premium, it can also end in 'agent', 'ai', 'app' or 'game'.",
 		"taken_bot": "Sorry, this username is already taken. Please try something different.",
 	}}
 	d := &outbox.Draft{ID: "d2", Bot: &outbox.BotSpec{Action: "newbot", Name: "Имя", Username: "taken_bot"}}
@@ -190,8 +190,14 @@ func TestRunBotOpRefused(t *testing.T) {
 	if !errors.As(err, &den) || !strings.Contains(err.Error(), "already taken") {
 		t.Fatalf("отказ: %v", err)
 	}
-	if f.sent[len(f.sent)-1] != "/cancel" {
-		t.Fatalf("после отказа нет /cancel: %v", f.sent)
+	if strings.Join(f.sent, "|") != "/newbot|Имя|taken_bot|/cancel" {
+		t.Fatalf("диалог до отказа и /cancel: %v", f.sent)
+	}
+	if !botRefused("Sorry, the username must end in 'bot'. E.g. 'Tetris_bot' or 'TetrisBot'") {
+		t.Fatal("отказ BotFather про 'Sorry, the username must end in bot' должен распознаваться")
+	}
+	if botRefused("Done! Congratulations on your new bot. You will find it at t.me/error_alert_bot. Use this token:\n" + newTok) {
+		t.Fatal("успешный ответ BotFather с username error_alert_bot и токеном не должен считаться отказом")
 	}
 }
 

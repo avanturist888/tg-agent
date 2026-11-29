@@ -183,9 +183,15 @@ type botConn interface {
 
 // botRefused — BotFather не сделал, что просили.
 func botRefused(text string) bool {
-	low := strings.ToLower(text)
-	for _, w := range []string{"sorry", "invalid", "unrecognized", "can't", "cannot", "error", "not allowed",
-		"is already taken", "too long", "must end"} {
+	if len(secret.BotTokens(text)) > 0 {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(text))
+	if strings.HasPrefix(low, "done!") || strings.HasPrefix(low, "success!") {
+		return false
+	}
+	for _, w := range []string{"sorry", "invalid", "unrecognized", "can't", "cannot", "an error", "error:", "not allowed",
+		"is already taken", "too long"} {
 		if strings.Contains(low, w) {
 			return true
 		}
