@@ -182,6 +182,9 @@ func maxImport(ctx context.Context, args []string) int {
 		return fail(fmt.Errorf("сессия из %s не подошла: %w", src, err))
 	}
 	c.Close()
+	if r.Token != "" {
+		sess.Token = r.Token
+	}
 	sess.UserID = r.Profile.Contact.ID
 	if err := sess.Save(maxSessionPath()); err != nil {
 		return fail(err)
@@ -228,6 +231,10 @@ func maxStatus(ctx context.Context, args []string) int {
 		return fail(err)
 	}
 	c.Close()
+	if r.Token != "" && r.Token != sess.Token {
+		sess.Token = r.Token
+		_ = sess.Save(maxSessionPath())
+	}
 	types := map[string]int{}
 	for _, ch := range r.Chats {
 		types[ch.Type]++

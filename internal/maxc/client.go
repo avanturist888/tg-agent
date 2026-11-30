@@ -21,6 +21,9 @@ type Client struct {
 	OnLogin func(*LoginResult)
 	// OnDisconnect — соединение порвалось (до новой попытки).
 	OnDisconnect func(error)
+	// OnTokenUpdate — сервер выдал обновлённый токен при входе: сохранить на диск.
+	// При ошибке повторим на следующем входе, даже если сервер больше не пришлёт token.
+	OnTokenUpdate func(string) error
 
 	mu    sync.Mutex
 	conn  *Conn
@@ -53,6 +56,7 @@ func (cl *Client) Run(ctx context.Context) error {
 		cl.OnEvent(ev)
 	}
 	pause := backoffMin
+	tokenDirty := false
 	for {
 		cctx, cancel := context.WithTimeout(ctx, time.Minute)
 		c, r, err := Open(cctx, cl.Session, opts)
@@ -61,6 +65,15 @@ func (cl *Client) Run(ctx context.Context) error {
 			return err
 		}
 		if err == nil {
+			if r.Token != "" && r.Token != cl.Session.Token {
+				cl.Session.Token = r.Token
+				tokenDirty = true
+			}
+			if tokenDirty && cl.OnTokenUpdate != nil {
+				if uerr := cl.OnTokenUpdate(cl.Session.Token); uerr == nil {
+					tokenDirty = false
+				}
+			}
 			started := time.Now()
 			cl.setConn(c)
 			if cl.OnLogin != nil {

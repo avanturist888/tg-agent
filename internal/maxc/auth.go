@@ -2,25 +2,34 @@ package maxc
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strconv"
 	"time"
 )
 
 // UserAgent — как клиент представляется серверу (SESSION_INIT). Порядок
 // полей — как у веб-клиента; тот же набор хранится в сессии: после входа
-// устройство должно выглядеть прежним.
+// устройство должно выглядеть прежним. Мобильные поля omitempty, чтобы
+// веб-клиент слал ровно прежний набор.
 type UserAgent struct {
 	DeviceType      string `json:"deviceType"`
 	Locale          string `json:"locale"`
 	DeviceLocale    string `json:"deviceLocale"`
 	OSVersion       string `json:"osVersion"`
 	DeviceName      string `json:"deviceName"`
-	HeaderUserAgent string `json:"headerUserAgent"`
+	HeaderUserAgent string `json:"headerUserAgent,omitempty"`
 	AppVersion      string `json:"appVersion"`
 	Screen          string `json:"screen"`
 	Timezone        string `json:"timezone"`
+	PushDeviceType  string `json:"pushDeviceType,omitempty"`
+	Arch            string `json:"arch,omitempty"`
+	BuildNumber     int    `json:"buildNumber,omitempty"`
+	Release         int    `json:"release,omitempty"`
 }
 
 // FallbackWebVersion — версия веб-клиента, если свежую узнать не удалось
@@ -44,6 +53,63 @@ func WebUserAgent(appVersion string) UserAgent {
 // Handshake — SESSION_INIT: первое, что ждёт сервер после подключения.
 func (c *Conn) Handshake(ctx context.Context, ua UserAgent, deviceID string) error {
 	return c.Invoke(ctx, OpSessionInit, map[string]any{"userAgent": ua, "deviceId": deviceID}, nil)
+}
+
+// HandshakeMobile — SESSION_INIT мобильного TCP-клиента (возвращает callsSeed
+// для расчёта chatCacheFingerprint при LOGIN).
+func (c *Conn) HandshakeMobile(ctx context.Context, ua UserAgent, deviceID, mtInstanceID string) (int64, error) {
+	if mtInstanceID == "" {
+		mtInstanceID = deviceID
+	}
+	var resp struct {
+		CallsSeed int64 `json:"callsSeed"`
+	}
+	err := c.Invoke(ctx, OpSessionInit, map[string]any{
+		"mt_instanceid":   mtInstanceID,
+		"userAgent":       ua,
+		"clientSessionId": rand.IntN(70) + 1,
+		"deviceId":        deviceID,
+	}, &resp)
+	return resp.CallsSeed, err
+}
+
+// Хэши APK MAX 26.37.1 (build 6900) из каталога PyMax для chatCacheFingerprint.
+const (
+	apk26371CertSHA = "1684414033eb263e2c615f8b7df5ed8793850a07656304997fbf07e9e21e1e93"
+	apk26371DexSHA  = "dfa98ab26b96aed92da79424d30b71d265a51d8df4d2278c1a53e78a877f647b"
+)
+
+var apk26371SoSHA = map[string]string{
+	"arm64-v8a":   "09d48edd1d5de5ff00f8dab591b69a5f2bea41d74747a8bbede13a682d3a9aa7",
+	"armeabi-v7a": "61930b6f9dcb7f1b26b38493917957bd028584ab4927edff8264a85cf7f16303",
+	"x86":         "1a676b7e2885cdb4270d97ad121cd07b463c28295602910df8d8ea406ab55403",
+	"x86_64":      "7eafe59f98f49642cc786bbf9532148d2bdb20f7fe3738f2fa7b77b096a395b3",
+}
+
+func chatCacheFingerprint(deviceID string, callsSeed int64, arch string) []byte {
+	if arch == "" {
+		arch = "arm64-v8a"
+	}
+	soHex := apk26371SoSHA[arch]
+	if soHex == "" {
+		soHex = apk26371SoSHA["arm64-v8a"]
+	}
+	var seed [8]byte
+	binary.BigEndian.PutUint64(seed[:], uint64(callsSeed))
+	dev := []byte(deviceID)
+	hashPart := func(h string) []byte {
+		raw, _ := hex.DecodeString(h)
+		s := sha256.New()
+		s.Write(raw)
+		s.Write(seed[:])
+		s.Write(dev)
+		return s.Sum(nil)
+	}
+	out := make([]byte, 0, 96)
+	out = append(out, hashPart(apk26371CertSHA)...)
+	out = append(out, hashPart(apk26371DexSHA)...)
+	out = append(out, hashPart(soHex)...)
+	return out
 }
 
 // ── вход по токену ───────────────────────────────────────────────────────
@@ -152,11 +218,20 @@ func optInt64(v any) int64 {
 	return 0
 }
 
+// Login2Flags — флаги догрузки профиля и контактов после мобильного LOGIN.
+type Login2Flags struct {
+	ConfigEnabled  bool `json:"configEnabled"`
+	ContactEnabled bool `json:"contactEnabled"`
+	ProfileEnabled bool `json:"profileEnabled"`
+}
+
 // LoginResult — ответ на LOGIN: профиль, первые чаты и контакты.
 type LoginResult struct {
-	Profile  Profile   `json:"profile"`
-	Chats    []Chat    `json:"chats"`
-	Contacts []Contact `json:"contacts"`
+	Profile     Profile      `json:"profile"`
+	Chats       []Chat       `json:"chats"`
+	Contacts    []Contact    `json:"contacts"`
+	Token       string       `json:"token,omitempty"`
+	Login2Flags *Login2Flags `json:"login2Flags,omitempty"`
 }
 
 // Login — вход по токену сессии. Синхронизацию просим полную (-1): кэша у
@@ -167,6 +242,50 @@ func (c *Conn) Login(ctx context.Context, token string) (*LoginResult, error) {
 		"token": token, "chatsCount": 40, "interactive": true,
 		"chatsSync": -1, "contactsSync": -1, "presenceSync": -1, "draftsSync": -1,
 	}, &r)
+	return wrapLoginResult(&r, err)
+}
+
+// LoginMobile — вход мобильного TCP-клиента (с chatCacheFingerprint и догрузкой LOGIN2).
+func (c *Conn) LoginMobile(ctx context.Context, ua UserAgent, token, deviceID string, callsSeed int64) (*LoginResult, error) {
+	var r LoginResult
+	err := c.Invoke(ctx, OpLogin, map[string]any{
+		"userAgent":            ua,
+		"token":                token,
+		"chatCacheFingerprint": chatCacheFingerprint(deviceID, callsSeed, ua.Arch),
+		"chatsSync":            -1,
+		"contactsSync":         -1,
+		"draftsSync":           -1,
+		"interactive":          true,
+		"presenceSync":         -1,
+		"exp":                  map[string]any{"chatsCountGroups": []byte{0x0a, 0x32}},
+		"configHash":           "0-0-0-0-0-0-0-0",
+	}, &r)
+	res, err := wrapLoginResult(&r, err)
+	if err != nil {
+		return nil, err
+	}
+	if res.Login2Flags != nil && (res.Login2Flags.ProfileEnabled || res.Login2Flags.ContactEnabled) {
+		var r2 struct {
+			Profile      Profile   `json:"profile"`
+			ContactInfos []Contact `json:"contactInfos"`
+		}
+		if err2 := c.Invoke(ctx, OpLogin2, map[string]any{
+			"needProfile":  res.Login2Flags.ProfileEnabled,
+			"contactsSync": -1,
+			"configHash":   "0-0-0-0-0-0-0-0",
+		}, &r2); err2 == nil {
+			if r2.Profile.Contact.ID != 0 {
+				res.Profile = r2.Profile
+			}
+			if len(r2.ContactInfos) > 0 {
+				res.Contacts = append(res.Contacts, r2.ContactInfos...)
+			}
+		}
+	}
+	return res, nil
+}
+
+func wrapLoginResult(r *LoginResult, err error) (*LoginResult, error) {
 	var e *Error
 	if errors.As(err, &e) && (e.Code == "FAIL_LOGIN_TOKEN" || e.Code == "FAIL_LOGOUT_ALL" ||
 		e.Message == "FAIL_LOGIN_TOKEN" || e.Message == "FAIL_LOGOUT_ALL") {
@@ -175,7 +294,7 @@ func (c *Conn) Login(ctx context.Context, token string) (*LoginResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &r, nil
+	return r, nil
 }
 
 // ── вход по QR ───────────────────────────────────────────────────────────

@@ -138,10 +138,24 @@ func maxForwardNotify(s *config.Settings, ev maxc.Event) {
 	}
 
 	tags := maxNotifyAttachTags(m.Attaches)
-	if text == "" && len(tags) == 0 {
+	_, _, hasOTP := maxc.FindOTPButton(m.Attaches)
+	if text == "" && len(tags) == 0 && !hasOTP {
 		return
 	}
 	if maxNotifyMarkSeen(ev.ChatID, m.ID) {
+		return
+	}
+	if hasOTP && cl != nil {
+		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if c, err := cl.Conn(rctx); err == nil && c != nil {
+			if resolved := maxResolveOTP(rctx, c, ev.ChatID, m); resolved != "" {
+				text = resolved
+			}
+		}
+		rcancel()
+	}
+	if text == "" && len(tags) == 0 {
+		maxNotifyUnmarkSeen(ev.ChatID, m.ID)
 		return
 	}
 

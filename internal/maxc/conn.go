@@ -2,8 +2,13 @@ package maxc
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -15,6 +20,7 @@ import (
 const (
 	OpPing           uint16 = 1
 	OpSessionInit    uint16 = 6
+	OpLogin2         uint16 = 8
 	OpLogin          uint16 = 19
 	OpLogout         uint16 = 20
 	OpContactInfo    uint16 = 32
@@ -28,17 +34,19 @@ const (
 	OpNotifMark      uint16 = 130
 	OpNotifPresence  uint16 = 132
 	OpNotifMsgDelete uint16 = 142
+	OpWebAppInitData uint16 = 160
 	OpGetQR          uint16 = 288
 	OpQRStatus       uint16 = 289
 	OpLoginByQR      uint16 = 291
 )
 
 const (
-	DefaultURL    = "wss://api.oneme.ru/websocket"
-	DefaultOrigin = "https://web.max.ru"
-	pingEvery     = 30 * time.Second
-	callTimeout   = 30 * time.Second
-	readLimit     = 16 << 20
+	DefaultURL     = "wss://api.oneme.ru/websocket"
+	DefaultTCPAddr = "api2.oneme.ru:443"
+	DefaultOrigin  = "https://web.max.ru"
+	pingEvery      = 30 * time.Second
+	callTimeout    = 30 * time.Second
+	readLimit      = 16 << 20
 )
 
 // ErrClosed — соединение закрыто (нами или сервером).
@@ -64,7 +72,9 @@ func (e *Error) Error() string {
 // Options — настройки соединения; нули — значения по умолчанию.
 type Options struct {
 	URL, Origin string
-	UserAgent   string // заголовок User-Agent рукопожатия WebSocket
+	TCPAddr     string      // адрес TLS TCP для мобильного клиента (по умолчанию DefaultTCPAddr)
+	TLSConfig   *tls.Config // TLS-конфиг для DialTCP (по умолчанию с российским корневым CA)
+	UserAgent   string      // заголовок User-Agent рукопожатия WebSocket
 	HTTPClient  *http.Client
 	// OnEvent — кадры, которые сервер прислал сам (новые сообщения, правки,
 	// прочтения…). Зовётся из одной горутины в порядке прихода; долгая
@@ -75,12 +85,79 @@ type Options struct {
 	Interactive bool
 }
 
-// Conn — одно соединение WebSocket с сервером MAX.
+// wire — нижний транспорт одного соединения (WebSocket или TLS TCP).
+type wire interface {
+	ReadFrames(ctx context.Context) ([]Frame, error)
+	WriteFrame(ctx context.Context, data []byte) error
+	Close() error
+}
+
+type wsWire struct{ ws *websocket.Conn }
+
+func (w wsWire) ReadFrames(ctx context.Context) ([]Frame, error) {
+	for {
+		typ, data, err := w.ws.Read(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("maxc: чтение: %w", err)
+		}
+		if typ != websocket.MessageBinary {
+			continue // протокол JSON (v11) не используем
+		}
+		return decodeFrames(data)
+	}
+}
+
+func (w wsWire) WriteFrame(ctx context.Context, data []byte) error {
+	return w.ws.Write(ctx, websocket.MessageBinary, data)
+}
+
+func (w wsWire) Close() error {
+	return w.ws.Close(websocket.StatusNormalClosure, "")
+}
+
+type tcpWire struct{ conn net.Conn }
+
+func (w tcpWire) ReadFrames(_ context.Context) ([]Frame, error) {
+	var hdr [headerSize]byte
+	if _, err := io.ReadFull(w.conn, hdr[:]); err != nil {
+		return nil, fmt.Errorf("maxc: чтение tcp: %w", err)
+	}
+	n := int(binary.BigEndian.Uint32(hdr[6:]) & maxPayload)
+	buf := make([]byte, headerSize+n)
+	copy(buf[:headerSize], hdr[:])
+	if n > 0 {
+		if _, err := io.ReadFull(w.conn, buf[headerSize:]); err != nil {
+			return nil, fmt.Errorf("maxc: чтение тела tcp: %w", err)
+		}
+	}
+	return decodeFrames(buf)
+}
+
+func (w tcpWire) WriteFrame(ctx context.Context, data []byte) error {
+	dl, ok := ctx.Deadline()
+	if !ok {
+		dl = time.Now().Add(callTimeout)
+	}
+	_ = w.conn.SetWriteDeadline(dl)
+	defer func() { _ = w.conn.SetWriteDeadline(time.Time{}) }()
+	for len(data) > 0 {
+		n, err := w.conn.Write(data)
+		if err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+func (w tcpWire) Close() error { return w.conn.Close() }
+
+// Conn — одно соединение (WebSocket или TLS TCP) с сервером MAX.
 type Conn struct {
-	ws   *websocket.Conn
+	tr   wire
 	opts Options
 
-	wmu sync.Mutex // писать в WebSocket — по одному
+	wmu sync.Mutex // писать в транспорт — по одному
 
 	mu      sync.Mutex
 	seq     uint16
@@ -98,7 +175,17 @@ type Conn struct {
 	cancel context.CancelFunc
 }
 
-// Dial — открыть соединение. Входа в нём ещё нет: дальше Handshake и Login.
+func newConn(tr wire, opts Options) *Conn {
+	lctx, cancel := context.WithCancel(context.Background())
+	c := &Conn{tr: tr, opts: opts, pending: map[uint16]chan Frame{}, done: make(chan struct{}), cancel: cancel}
+	c.evCond = sync.NewCond(&c.evMu)
+	go c.readLoop(lctx)
+	go c.dispatch()
+	go c.pingLoop(lctx)
+	return c
+}
+
+// Dial — открыть WebSocket-соединение. Входа в нём ещё нет: дальше Handshake и Login.
 func Dial(ctx context.Context, opts Options) (*Conn, error) {
 	if opts.URL == "" {
 		opts.URL = DefaultURL
@@ -115,13 +202,34 @@ func Dial(ctx context.Context, opts Options) (*Conn, error) {
 		return nil, fmt.Errorf("maxc: подключение к %s: %w", opts.URL, err)
 	}
 	ws.SetReadLimit(readLimit)
-	lctx, cancel := context.WithCancel(context.Background())
-	c := &Conn{ws: ws, opts: opts, pending: map[uint16]chan Frame{}, done: make(chan struct{}), cancel: cancel}
-	c.evCond = sync.NewCond(&c.evMu)
-	go c.readLoop(lctx)
-	go c.dispatch()
-	go c.pingLoop(lctx)
-	return c, nil
+	return newConn(wsWire{ws: ws}, opts), nil
+}
+
+// DialTCP — открыть мобильное TLS TCP-соединение (api2.oneme.ru:443).
+func DialTCP(ctx context.Context, opts Options) (*Conn, error) {
+	addr := opts.TCPAddr
+	if addr == "" {
+		addr = DefaultTCPAddr
+	}
+	tlsCfg := opts.TLSConfig
+	if tlsCfg == nil {
+		pool, err := x509.SystemCertPool()
+		if err != nil {
+			pool = x509.NewCertPool()
+		}
+		pool.AppendCertsFromPEM(russianRootCA)
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			host = addr
+		}
+		tlsCfg = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12, ServerName: host}
+	}
+	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: callTimeout, KeepAlive: 30 * time.Second}, Config: tlsCfg}
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("maxc: tcp подключение к %s: %w", addr, err)
+	}
+	return newConn(tcpWire{conn: conn}, opts), nil
 }
 
 // Agent — User-Agent, которым представлено соединение (браузер веб-клиента).
@@ -162,7 +270,7 @@ func (c *Conn) fail(err error) {
 	}
 	c.mu.Unlock()
 	c.cancel()
-	_ = c.ws.Close(websocket.StatusNormalClosure, "")
+	_ = c.tr.Close()
 	c.evMu.Lock()
 	c.evCond.Broadcast()
 	c.evMu.Unlock()
@@ -200,7 +308,7 @@ func (c *Conn) Invoke(ctx context.Context, opcode uint16, payload, out any) erro
 		return err
 	}
 	c.wmu.Lock()
-	err = c.ws.Write(ctx, websocket.MessageBinary, data)
+	err = c.tr.WriteFrame(ctx, data)
 	c.wmu.Unlock()
 	if err != nil {
 		c.fail(fmt.Errorf("maxc: запись: %w", err))
@@ -239,15 +347,7 @@ func (c *Conn) nextSeq() uint16 {
 
 func (c *Conn) readLoop(ctx context.Context) {
 	for {
-		typ, data, err := c.ws.Read(ctx)
-		if err != nil {
-			c.fail(fmt.Errorf("maxc: чтение: %w", err))
-			return
-		}
-		if typ != websocket.MessageBinary {
-			continue // протокол JSON (v11) не используем
-		}
-		frames, err := decodeFrames(data)
+		frames, err := c.tr.ReadFrames(ctx)
 		for _, f := range frames {
 			c.route(f)
 		}
