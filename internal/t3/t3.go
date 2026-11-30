@@ -105,9 +105,9 @@ func find(ctx context.Context) (*install, error) {
 
 // SendThread — отправить text напрямую в известный тред локального T3 Code:
 // на протоколе 2 — проверяет, что тред открыт, и шлёт message.dispatch с
-// dispatchMode "queue_after_active" (при простое начинает ход, при активном
-// ходе или ожидании ask_question/approval ставит в очередь без steer_active),
-// на протоколе 1 — thread.turn.start (без обхода Busy).
+// deliveryIntent "auto" (доставляет сразу в текущий ход) либо queue_after_active
+// без deliveryIntent, если у треда открыт ask_question/approval (или база
+// недоступна); на протоколе 1 — thread.turn.start (без обхода Busy).
 func SendThread(ctx context.Context, tokenPath, thread, text string) error {
 	if strings.TrimSpace(thread) == "" {
 		return NoThread
@@ -124,14 +124,17 @@ func (in *install) sendThread(ctx context.Context, tokenPath, thread, text strin
 	var err error
 	if in.proto == protocolV2 {
 		p := filepath.Join(in.home, "userdata", "statev2.sqlite")
+		queueOnly := true
 		if _, statErr := os.Stat(p); statErr == nil {
-			if err := threadOpenV2(ctx, p, thread); err != nil {
-				return err
+			pending, stateErr := threadDispatchStateV2(ctx, p, thread)
+			if stateErr != nil {
+				return stateErr
 			}
+			queueOnly = pending
 		} else if !errors.Is(statErr, os.ErrNotExist) {
 			return statErr
 		}
-		err = in.env.sendV2(ctx, thread, text)
+		err = in.env.sendV2(ctx, thread, text, queueOnly)
 	} else {
 		_, err = in.env.startTurn(ctx, thread, text, forceV1)
 	}

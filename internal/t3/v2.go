@@ -7,10 +7,13 @@ package t3
 // Подключение: одноразовый тикет POST /api/auth/websocket-ticket (тем же
 // токеном) → /ws?orchestrationProtocol=2&wsTicket=….
 //
-// Сообщение в тред — команда message.dispatch с dispatchMode "queue_after_active"
-// без deliveryIntent: при простое тред сразу начинает ход, а при активном ходе
-// или ожидании ask_question/approval уведомление встаёт в очередь без steer_active
-// (в текущем T3 Code active steering при открытом ask_question вешает Antigravity).
+// Сообщение в тред — команда message.dispatch:
+//   - если у треда нет открытых ask_question/approval (по statev2.sqlite) —
+//     шлём deliveryIntent "auto": при простое начинает ход, в идущий ход
+//     доставляет сразу (steer_active);
+//   - если открыт ask_question/approval (или statev2.sqlite недоступна) —
+//     шлём dispatchMode "queue_after_active" без deliveryIntent, чтобы не
+//     сбивать вопрос и не вешать Antigravity.
 //
 // База десктопа — statev2.sqlite. Сессия Claude у треда —
 // orchestration_v2_projection_provider_threads.payload_json
@@ -158,13 +161,14 @@ func infoV2(ctx context.Context, path, session string) (SessionThread, error) {
 	return SessionThread{ID: thread, Title: title.String, Closed: archived.Valid || deleted.Valid}, nil
 }
 
-// threadOpenV2 — проверка, что тред есть в базе v2 и не в архиве/удалён.
+// threadDispatchStateV2 — проверка, что тред есть в базе v2 и не в архиве/удалён,
+// и ждёт ли он прямо сейчас ответа владельца (ask_question / approval).
 // Обычный message.dispatch в T3 может принять команду для архивного треда,
-// поэтому проверяем состояние адресата до отправки.
-func threadOpenV2(ctx context.Context, path, thread string) error {
+// а deliveryIntent "auto" при открытом ask_question/approval вешает Antigravity.
+func threadDispatchStateV2(ctx context.Context, path, thread string) (pendingInput bool, err error) {
 	db, err := openRO(path)
 	if err != nil {
-		return err
+		return true, err
 	}
 	defer db.Close()
 	var archived, deleted sql.NullString
@@ -172,20 +176,48 @@ func threadOpenV2(ctx context.Context, path, thread string) error {
 		WHERE thread_id = ?`, thread).Scan(&archived, &deleted)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return NoThread
+		return false, NoThread
 	case err != nil:
-		return fmt.Errorf("база T3: %w", err)
+		return true, fmt.Errorf("база T3: %w", err)
 	case archived.Valid || deleted.Valid:
-		return NoThread
+		return false, NoThread
+	}
+
+	var one int
+	err = db.QueryRowContext(ctx, `SELECT 1 FROM orchestration_v2_projection_runtime_requests
+		WHERE thread_id = ? AND status = 'pending' AND resolved_at IS NULL LIMIT 1`, thread).Scan(&one)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, sql.ErrNoRows):
+		// Таблица v2 есть и актуальна: открытых runtime_requests нет — не
+		// смотрим на устаревшие счётчики старой таблицы projection_threads.
+		return false, nil
+	case !strings.Contains(err.Error(), "no such table"):
+		return true, nil // не смогли проверить — безопасно ставим в очередь
+	}
+
+	// Запасной путь только если таблицы v2 ещё нет: проверяем projection_threads.
+	var approvals, inputs int
+	err = db.QueryRowContext(ctx, `SELECT pending_approval_count, pending_user_input_count
+		FROM projection_threads WHERE thread_id = ?`, thread).Scan(&approvals, &inputs)
+	switch {
+	case err == nil:
+		return approvals > 0 || inputs > 0, nil
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
 	default:
-		return nil
+		// Обе таблицы отсутствуют или не читаются: отсутствие pending не подтверждено —
+		// безопасно ставим в очередь.
+		return true, nil
 	}
 }
 
-// sendV2 — сообщение text в тред: при простое начинает ход, при активном ходе
-// или ожидании ответа ставит в очередь (queue_after_active) без steer_active.
-func (e *Env) sendV2(ctx context.Context, thread, text string) error {
-	return e.dispatchV2(ctx, map[string]any{
+// sendV2 — сообщение text в тред: при queueOnly=false шлёт deliveryIntent "auto"
+// (доставляет сразу в текущий ход или начинает новый), при queueOnly=true —
+// queue_after_active без deliveryIntent (не прерывает открытый ask_question/approval).
+func (e *Env) sendV2(ctx context.Context, thread, text string, queueOnly bool) error {
+	cmd := map[string]any{
 		"type":           "message.dispatch",
 		"createdBy":      "user", // сервер всё равно ставит user
 		"creationSource": "server",
@@ -194,8 +226,14 @@ func (e *Env) sendV2(ctx context.Context, thread, text string) error {
 		"messageId":      randomID(),
 		"text":           text,
 		"attachments":    []any{},
-		"dispatchMode":   map[string]string{"type": "queue_after_active"},
-	})
+	}
+	if queueOnly {
+		cmd["dispatchMode"] = map[string]string{"type": "queue_after_active"}
+	} else {
+		cmd["deliveryIntent"] = "auto"
+		cmd["dispatchMode"] = map[string]string{"type": "start_immediately"}
+	}
+	return e.dispatchV2(ctx, cmd)
 }
 
 // dispatchV2 — команда оркестрации по WebSocket. ThreadGone — треда нет.

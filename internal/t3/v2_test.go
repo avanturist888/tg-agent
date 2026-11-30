@@ -128,15 +128,28 @@ func TestSendV2(t *testing.T) {
 	e, got := fakeWS(t, func(map[string]any) string {
 		return `[{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success","value":{"sequence":5}}}]`
 	})
-	if err := e.sendV2(context.Background(), "th-1", "привет"); err != nil {
+	if err := e.sendV2(context.Background(), "th-1", "привет", false); err != nil {
 		t.Fatal(err)
 	}
 	cmd := <-got
 	mode, _ := cmd["dispatchMode"].(map[string]any)
-	_, hasIntent := cmd["deliveryIntent"]
 	if cmd["type"] != "message.dispatch" || cmd["threadId"] != "th-1" || cmd["text"] != "привет" ||
-		hasIntent || mode["type"] != "queue_after_active" || cmd["commandId"] == "" || cmd["messageId"] == "" {
-		t.Fatalf("команда: %v", cmd)
+		cmd["deliveryIntent"] != "auto" || mode["type"] != "start_immediately" || cmd["commandId"] == "" || cmd["messageId"] == "" {
+		t.Fatalf("команда auto: %v", cmd)
+	}
+
+	e2, got2 := fakeWS(t, func(map[string]any) string {
+		return `[{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success","value":{"sequence":6}}}]`
+	})
+	if err := e2.sendV2(context.Background(), "th-1", "в очередь", true); err != nil {
+		t.Fatal(err)
+	}
+	cmd2 := <-got2
+	mode2, _ := cmd2["dispatchMode"].(map[string]any)
+	_, hasIntent := cmd2["deliveryIntent"]
+	if cmd2["type"] != "message.dispatch" || cmd2["threadId"] != "th-1" || cmd2["text"] != "в очередь" ||
+		hasIntent || mode2["type"] != "queue_after_active" {
+		t.Fatalf("команда queueOnly: %v", cmd2)
 	}
 }
 
@@ -144,13 +157,13 @@ func TestSendV2Failures(t *testing.T) {
 	e, _ := fakeWS(t, func(map[string]any) string {
 		return `{"_tag":"Exit","requestId":"1","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationV2DispatchCommandError","message":"No orchestration projection exists for thread th-1.","cause":{"name":"OrchestratorProjectionError","cause":{"name":"ProjectionStoreThreadNotFoundError"}}}}]}}`
 	})
-	if err := e.sendV2(context.Background(), "th-1", "x"); !errors.Is(err, ThreadGone) {
+	if err := e.sendV2(context.Background(), "th-1", "x", false); !errors.Is(err, ThreadGone) {
 		t.Fatalf("ждали ThreadGone, а не %v", err)
 	}
 	e, _ = fakeWS(t, func(map[string]any) string {
 		return `{"_tag":"Exit","requestId":"1","exit":{"_tag":"Failure","cause":[{"_tag":"Die","defect":"Missing key at [\"createdBy\"]"}]}}`
 	})
-	if err := e.sendV2(context.Background(), "th-1", "x"); err == nil || !strings.Contains(err.Error(), "createdBy") {
+	if err := e.sendV2(context.Background(), "th-1", "x", true); err == nil || !strings.Contains(err.Error(), "createdBy") {
 		t.Fatalf("ждали отказ с причиной, а не %v", err)
 	}
 }
@@ -231,11 +244,21 @@ func TestSendThread(t *testing.T) {
 	}
 	for _, q := range []string{
 		`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, archived_at TEXT, deleted_at TEXT)`,
+		`CREATE TABLE orchestration_v2_projection_runtime_requests (runtime_request_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, resolved_at TEXT)`,
+		`CREATE TABLE projection_threads (thread_id TEXT PRIMARY KEY, pending_approval_count INTEGER NOT NULL DEFAULT 0, pending_user_input_count INTEGER NOT NULL DEFAULT 0)`,
 		`INSERT INTO orchestration_v2_projection_threads VALUES
 			('mcp:target', 'Рабочий', NULL, NULL),
+			('mcp:ask', 'С вопросом', NULL, NULL),
+			('mcp:appr', 'С подтверждением', NULL, NULL),
 			('mcp:gone', 'Пропавший', NULL, NULL),
 			('mcp:arch', 'Архив', '2026-11-20T10:00:00Z', NULL),
 			('mcp:del', 'Удалён', NULL, '2026-11-20T10:00:00Z')`,
+		`INSERT INTO orchestration_v2_projection_runtime_requests VALUES
+			('r-done', 'mcp:target', 'user_input', 'resolved', '2026-11-20T10:01:00Z'),
+			('r-open', 'mcp:ask', 'user_input', 'pending', NULL)`,
+		`INSERT INTO projection_threads VALUES
+			('mcp:target', 0, 0),
+			('mcp:appr', 1, 0)`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			db.Close()
@@ -265,15 +288,35 @@ func TestSendThread(t *testing.T) {
 	default:
 	}
 
+	// Без открытых вопросов/подтверждений -> deliveryIntent "auto" (мгновенная доставка).
 	if err := SendThread(ctx, tokPath, "mcp:target", "привет напрямую"); err != nil {
 		t.Fatalf("SendThread v2: %v", err)
 	}
 	cmd := <-got
 	mode, _ := cmd["dispatchMode"].(map[string]any)
-	_, hasIntent := cmd["deliveryIntent"]
 	if cmd["type"] != "message.dispatch" || cmd["threadId"] != "mcp:target" || cmd["text"] != "привет напрямую" ||
-		hasIntent || mode["type"] != "queue_after_active" {
-		t.Fatalf("неожиданная команда: %v", cmd)
+		cmd["deliveryIntent"] != "auto" || mode["type"] != "start_immediately" {
+		t.Fatalf("неожиданная команда (target): %v", cmd)
+	}
+
+	// С открытым ask_question в runtime_requests -> queue_after_active без deliveryIntent.
+	if err := SendThread(ctx, tokPath, "mcp:ask", "уведомление в очередь"); err != nil {
+		t.Fatalf("SendThread v2 (ask): %v", err)
+	}
+	cmdAsk := <-got
+	modeAsk, _ := cmdAsk["dispatchMode"].(map[string]any)
+	if _, hasIntent := cmdAsk["deliveryIntent"]; hasIntent || modeAsk["type"] != "queue_after_active" {
+		t.Fatalf("неожиданная команда (ask): %v", cmdAsk)
+	}
+
+	// Устаревший счётчик в projection_threads при наличии чистой v2-таблицы не держит в очереди -> auto.
+	if err := SendThread(ctx, tokPath, "mcp:appr", "уведомление при устаревшем счётчике"); err != nil {
+		t.Fatalf("SendThread v2 (appr): %v", err)
+	}
+	cmdAppr := <-got
+	modeAppr, _ := cmdAppr["dispatchMode"].(map[string]any)
+	if cmdAppr["deliveryIntent"] != "auto" || modeAppr["type"] != "start_immediately" {
+		t.Fatalf("неожиданная команда (appr): %v", cmdAppr)
 	}
 
 	// ThreadGone от сервера превращается в NoThread.
