@@ -219,6 +219,9 @@ func maxOnEvent(loader func() (*config.Settings, error), ev maxc.Event) {
 	if err != nil {
 		return
 	}
+	if ev.Kind == maxc.EventNew && ev.Message != nil && s.MaxNotify != "" && s.MaxNotify != "off" && s.BotReady() {
+		go maxForwardNotify(s, ev)
+	}
 	rule, ok := maxRule(s, ev.ChatID)
 	if !ok || !rule.Read {
 		return // чат не в белом списке — его событий шлюз не касается

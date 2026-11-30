@@ -587,3 +587,30 @@ func TestFolderMatches(t *testing.T) {
 		}
 	}
 }
+
+func TestChatMuted(t *testing.T) {
+	now := time.UnixMilli(1_700_000_000_000)
+	for _, tc := range []struct {
+		name string
+		chat Chat
+		want bool
+	}{
+		{"not muted zero", Chat{DontDisturbUntil: 0}, false},
+		{"muted forever", Chat{DontDisturbUntil: -1}, true},
+		{"muted until future", Chat{DontDisturbUntil: now.Add(time.Minute).UnixMilli()}, true},
+		{"muted expired", Chat{DontDisturbUntil: now.Add(-time.Minute).UnixMilli()}, false},
+		{"muted equal now", Chat{DontDisturbUntil: now.UnixMilli()}, false},
+		{"options camelCase forever", Chat{Options: map[string]any{"dontDisturbUntil": int64(-1)}}, true},
+		{"options camelCase future float64", Chat{Options: map[string]any{"dontDisturbUntil": float64(now.Add(time.Hour).UnixMilli())}}, true},
+		{"options upperCase future", Chat{Options: map[string]any{"DONT_DISTURB_UNTIL": now.Add(time.Hour).UnixMilli()}}, true},
+		{"options upperCase expired", Chat{Options: map[string]any{"DONT_DISTURB_UNTIL": now.Add(-time.Second).UnixMilli()}}, false},
+		{"options string forever", Chat{Options: map[string]any{"dontDisturbUntil": "-1"}}, true},
+		{"options zero", Chat{Options: map[string]any{"dontDisturbUntil": 0}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.chat.Muted(now); got != tc.want {
+				t.Fatalf("Muted(%v) = %v, want %v (chat=%+v)", now, got, tc.want, tc.chat)
+			}
+		})
+	}
+}

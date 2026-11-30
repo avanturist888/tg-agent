@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -83,16 +84,72 @@ type Profile struct {
 }
 
 type Chat struct {
-	ID            int64        `json:"id"`
-	Type          string       `json:"type"` // DIALOG, CHAT, CHANNEL
-	Status        string       `json:"status"`
-	Owner         int64        `json:"owner"`
-	Title         string       `json:"title"`
-	Participants  Participants `json:"participants"`
-	LastMessage   *Message     `json:"lastMessage"`
-	NewMessages   int          `json:"newMessages"` // непрочитанных
-	Count         int          `json:"participantsCount"`
-	LastEventTime int64        `json:"lastEventTime"`
+	ID               int64          `json:"id"`
+	Type             string         `json:"type"` // DIALOG, CHAT, CHANNEL
+	Status           string         `json:"status"`
+	Owner            int64          `json:"owner"`
+	Title            string         `json:"title"`
+	Participants     Participants   `json:"participants"`
+	LastMessage      *Message       `json:"lastMessage"`
+	NewMessages      int            `json:"newMessages"` // непрочитанных
+	Count            int            `json:"participantsCount"`
+	LastEventTime    int64          `json:"lastEventTime"`
+	DontDisturbUntil int64        `json:"dontDisturbUntil"`
+	Options          any          `json:"options"` // может быть словарём или битовой маской int
+}
+
+// Muted — замьючен ли чат на момент now (dontDisturbUntil < 0 — навсегда,
+// > now.UnixMilli() — до указанного момента в будущем).
+func (c Chat) Muted(now time.Time) bool {
+	until := c.DontDisturbUntil
+	if until == 0 {
+		if opts, ok := c.Options.(map[string]any); ok {
+			if v, ok := opts["dontDisturbUntil"]; ok {
+				until = optInt64(v)
+			}
+			if until == 0 {
+				if v, ok := opts["DONT_DISTURB_UNTIL"]; ok {
+					until = optInt64(v)
+				}
+			}
+		}
+	}
+	return until < 0 || until > now.UnixMilli()
+}
+
+func optInt64(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case int32:
+		return int64(n)
+	case int16:
+		return int64(n)
+	case int8:
+		return int64(n)
+	case uint64:
+		return int64(n)
+	case uint:
+		return int64(n)
+	case uint32:
+		return int64(n)
+	case uint16:
+		return int64(n)
+	case uint8:
+		return int64(n)
+	case float64:
+		return int64(n)
+	case float32:
+		return int64(n)
+	case string:
+		parsed, err := strconv.ParseInt(n, 10, 64)
+		if err == nil {
+			return parsed
+		}
+	}
+	return 0
 }
 
 // LoginResult — ответ на LOGIN: профиль, первые чаты и контакты.

@@ -164,6 +164,9 @@ type Settings struct {
 	// whatsapp (TG_NETWORK: служба держит клиент этой сети, ключи Telegram
 	// не нужны).
 	Network string
+	// MaxNotify — прямой форвард входящих уведомлений MAX в бота владельца
+	// (TG_MAX_NOTIFY: "", "off", "on", "dialogs", "all").
+	MaxNotify string
 }
 
 const (
@@ -437,6 +440,13 @@ func load(requireCredentials bool) (*Settings, error) {
 		return nil, cfgErr("TG_SEND_POLICY: недопустимое значение '%s'", policy)
 	}
 
+	maxNotify := strings.ToLower(strings.TrimSpace(os.Getenv("TG_MAX_NOTIFY")))
+	switch maxNotify {
+	case "", "off", "on", "dialogs", "all":
+	default:
+		return nil, cfgErr("TG_MAX_NOTIFY: недопустимое значение '%s' (допустимы off, on, dialogs, all)", maxNotify)
+	}
+
 	token, chatID := botCredentials()
 	shared := false
 	if policy == "bot_approval" {
@@ -495,6 +505,7 @@ func load(requireCredentials bool) (*Settings, error) {
 		Manage:             manage,
 		SharedBot:          shared,
 		Network:            network,
+		MaxNotify:          maxNotify,
 	}, nil
 }
 
