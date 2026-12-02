@@ -197,10 +197,14 @@ func FindChat(rules map[string]ChatRule, order []string, chat string) (ChatRule,
 			return rules[a], true
 		}
 	}
+	trimmed := strings.TrimLeft(low, "@")
 	for _, a := range order {
 		rule := rules[a]
 		peer := strings.ToLower(rule.PeerString())
-		if low == peer || strings.TrimLeft(low, "@") == strings.TrimLeft(peer, "@") {
+		if low == peer || (trimmed != "" && trimmed == strings.TrimLeft(peer, "@")) {
+			return rule, true
+		}
+		if uname := strings.ToLower(strings.TrimPrefix(rule.Username, "@")); uname != "" && trimmed == uname {
 			return rule, true
 		}
 	}

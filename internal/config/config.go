@@ -81,13 +81,14 @@ func isRoot(dir string) bool {
 
 // ChatRule — запись белого списка.
 type ChatRule struct {
-	Alias string
-	Peer  any // int64 или string ("me", "@username")
-	Title string
-	Read  bool
-	Send  bool
-	Auto  bool // auto_send = true: без кнопки, но с окном на отмену
-	Note  string
+	Alias    string
+	Peer     any // int64 или string ("me", "@username")
+	Username string // публичный @username без @ (если известен из sets)
+	Title    string
+	Read     bool
+	Send     bool
+	Auto     bool // auto_send = true: без кнопки, но с окном на отмену
+	Note     string
 	// Via — чат открыт правилом на группу (папка, публичные каналы), а не
 	// своим [[chat]]: подпись групп для агента; "" — свой [[chat]]
 	Via string

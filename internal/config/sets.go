@@ -321,18 +321,18 @@ func mergeSets(chats map[string]ChatRule, order []string, sets []ChatSet, st Set
 	if chats == nil {
 		chats = map[string]ChatRule{}
 	}
-	explicitID := map[int64]bool{}
+	explicitID := map[int64]string{}
 	explicitName := map[string]bool{}
 	taken := map[string]bool{}
 	for alias, r := range chats {
 		taken[strings.ToLower(alias)] = true
 		switch p := r.Peer.(type) {
 		case int64:
-			explicitID[p] = true
+			explicitID[p] = alias
 		case string:
 			v := strings.TrimSpace(p)
 			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-				explicitID[n] = true
+				explicitID[n] = alias
 			} else {
 				explicitName[strings.ToLower(strings.TrimPrefix(v, "@"))] = true
 			}
@@ -350,7 +350,16 @@ func mergeSets(chats map[string]ChatRule, order []string, sets []ChatSet, st Set
 			continue
 		}
 		for _, m := range state.Members {
-			if explicitID[m.Peer] || (m.Username != "" && explicitName[strings.ToLower(m.Username)]) ||
+			if alias, ok := explicitID[m.Peer]; ok {
+				if m.Username != "" {
+					if r := chats[alias]; r.Username == "" {
+						r.Username = strings.TrimPrefix(m.Username, "@")
+						chats[alias] = r
+					}
+				}
+				continue
+			}
+			if (m.Username != "" && explicitName[strings.ToLower(m.Username)]) ||
 				set.Excluded(m.Peer, m.Username) || st.IsBlocked(set.Key, m.Peer) {
 				continue
 			}
@@ -366,9 +375,12 @@ func mergeSets(chats map[string]ChatRule, order []string, sets []ChatSet, st Set
 				if title == "" {
 					title = alias
 				}
-				a = &acc{rule: ChatRule{Alias: alias, Peer: m.Peer, Title: title, Note: set.Note}}
+				a = &acc{rule: ChatRule{Alias: alias, Peer: m.Peer, Username: strings.TrimPrefix(m.Username, "@"), Title: title, Note: set.Note}}
 				byPeer[m.Peer] = a
 				peers = append(peers, m.Peer)
+			}
+			if a.rule.Username == "" && m.Username != "" {
+				a.rule.Username = strings.TrimPrefix(m.Username, "@")
 			}
 			a.rule.Read = a.rule.Read || set.Read
 			if set.Send {

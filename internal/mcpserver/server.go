@@ -588,7 +588,7 @@ send=true — с отправкой. Ждать решение — tg_wait_acces
 		})
 
 	mcp.AddTool(server, &mcp.Tool{Name: "tg_search_public", Annotations: readOnly,
-		Description: "Глобальный поиск публичных каналов Telegram (только broadcast-каналы с @username; лички и группы исключены). Нужен доступ [public_channels]. Читать найденный канал — tg_read_chat(chat=\"@username\")."},
+		Description: "Глобальный поиск публичных каналов Telegram (только broadcast-каналы с @username; лички и группы исключены). Нужен доступ [public_channels]. Читать — tg_read_chat(chat=<chat из ответа>); подписаться (tg_subscribe) можно на каналы с subscribed=true."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in searchPublicIn) (*mcp.CallToolResult, any, error) {
 			return run(ctx, time.Minute, func(ctx context.Context, s *config.Settings) (*omap.Map, error) {
 				if err := checkAccount(in.Account); err != nil {
