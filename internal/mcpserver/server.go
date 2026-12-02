@@ -256,6 +256,12 @@ type searchIn struct {
 	Topic int    `json:"topic,omitempty" jsonschema:"искать только в этой теме форума"`
 }
 
+type searchPublicIn struct {
+	Query   string `json:"query" jsonschema:"запрос: название или @username публичного канала"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"сколько каналов (по умолчанию 20, макс 50)"`
+	Account string `json:"account,omitempty" jsonschema:"аккаунт Telegram (по умолчанию основной)"`
+}
+
 type draftIn struct {
 	Chat    string   `json:"chat" jsonschema:"alias из tg_list_chats"`
 	Text    string   `json:"text,omitempty" jsonschema:"текст (Markdown по умолчанию)"`
@@ -511,8 +517,8 @@ send=true — с отправкой. Ждать решение — tg_wait_acces
 			})
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "tg_read_chat", Annotations: readOnly, Description: `Прочитать сообщения разрешённого чата в хронологическом порядке (не помечает прочитанным).
-Включает reply_to_message, mentions, forwarded_from, topic (для форумов), todo/todo_action (для checklist) и авто-расшифровку голосовых/кружков (transcript_status: done/pending/not_requested/error — дожать через tg_transcribe).`},
+	mcp.AddTool(server, &mcp.Tool{Name: "tg_read_chat", Annotations: readOnly, Description: `Прочитать сообщения чата в хронологическом порядке (не помечает прочитанным). При открытом [public_channels] можно передать "@username" любого публичного канала (только чтение, scope=public_channel).
+Включает reply_to_message, mentions, forwarded_from, topic (форумы), todo/todo_action (checklist) и авто-расшифровку голосовых/кружков (дожать — tg_transcribe).`},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in readChatIn) (*mcp.CallToolResult, any, error) {
 			return run(ctx, 3*time.Minute, func(ctx context.Context, s *config.Settings) (*omap.Map, error) {
 				since, err := core.ParseSince(in.Since, time.Now())
@@ -570,7 +576,7 @@ send=true — с отправкой. Ждать решение — tg_wait_acces
 		})
 
 	mcp.AddTool(server, &mcp.Tool{Name: "tg_search_chat", Annotations: readOnly,
-		Description: "Поиск по тексту сообщений внутри одного разрешённого чата."},
+		Description: "Поиск по тексту сообщений внутри одного разрешённого чата (или публичного канала \"@username\" при открытом [public_channels])."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in searchIn) (*mcp.CallToolResult, any, error) {
 			limit := in.Limit
 			if limit == 0 {
@@ -578,6 +584,17 @@ send=true — с отправкой. Ждать решение — tg_wait_acces
 			}
 			return run(ctx, 3*time.Minute, func(ctx context.Context, s *config.Settings) (*omap.Map, error) {
 				return core.ReadChat(ctx, s, in.Chat, core.ReadOpts{Limit: limit, Search: in.Query, Transcribe: true, Topic: in.Topic})
+			})
+		})
+
+	mcp.AddTool(server, &mcp.Tool{Name: "tg_search_public", Annotations: readOnly,
+		Description: "Глобальный поиск публичных каналов Telegram (только broadcast-каналы с @username; лички и группы исключены). Нужен доступ [public_channels]. Читать найденный канал — tg_read_chat(chat=\"@username\")."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in searchPublicIn) (*mcp.CallToolResult, any, error) {
+			return run(ctx, time.Minute, func(ctx context.Context, s *config.Settings) (*omap.Map, error) {
+				if err := checkAccount(in.Account); err != nil {
+					return nil, err
+				}
+				return core.SearchPublicChannels(ctx, s, in.Query, in.Limit)
 			})
 		})
 

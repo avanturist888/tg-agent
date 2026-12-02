@@ -127,7 +127,7 @@ func DraftPoll(ctx context.Context, s *config.Settings, chat string, p outbox.Po
 
 // PollVotes — tg_poll_votes: кто за какой вариант проголосовал.
 func PollVotes(ctx context.Context, s *config.Settings, chat string, messageID, option, limit int) (*omap.Map, error) {
-	rule, err := readable(s, chat)
+	rule, isPublic, err := readableOrPublic(s, chat)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +139,7 @@ func PollVotes(ctx context.Context, s *config.Settings, chat string, messageID, 
 	}
 	var out *omap.Map
 	err = tgc.Run(ctx, s, tgc.Opts{}, func(ctx context.Context, c *tgc.Conn) error {
-		t, err := c.Resolve(ctx, rule)
+		t, err := resolveReadTarget(ctx, s, c, rule, isPublic)
 		if err != nil {
 			return err
 		}

@@ -144,7 +144,7 @@ func (h *HTTP) logDenied(r *http.Request, why string) {
 // контексте вызова — агент, каждый вызов — в аудит с его именем.
 func (h *HTTP) serverFor(a *config.Agent) *mcp.Server {
 	srv := New()
-	srv.RemoveTools("tg_download_file")
+	srv.RemoveTools("tg_download_file", "tg_search_public")
 	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			res, err := next(WithAgent(ctx, a), method, req)

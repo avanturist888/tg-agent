@@ -341,7 +341,7 @@ var metaOf = func(ctx context.Context, s *config.Settings, rule config.ChatRule,
 		if n := netOf(s); n != nil {
 			msgs, err = n.readChat(cctx, s, rule, o, len(part))
 		} else {
-			err = readTelegram(cctx, s, rule, o, len(part), &msgs, &forum, &topic)
+			err = readTelegram(cctx, s, &rule, false, o, len(part), &msgs, &forum, &topic)
 		}
 		cancel()
 		if err != nil {

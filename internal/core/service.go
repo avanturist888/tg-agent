@@ -294,7 +294,7 @@ type ReadOpts struct {
 // вместе с ним: поле reply_to_message — само исходное сообщение, у голосового
 // с расшифровкой. Иначе агент видит только номер и не понимает, о чём речь.
 func ReadChat(ctx context.Context, s *config.Settings, chat string, o ReadOpts) (*omap.Map, error) {
-	rule, err := readable(s, chat)
+	rule, isPublic, err := readableOrPublic(s, chat)
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +313,7 @@ func ReadChat(ctx context.Context, s *config.Settings, chat string, o ReadOpts) 
 	if n := netOf(s); n != nil {
 		messages, err = n.readChat(ctx, s, rule, o, limit)
 	} else {
-		err = readTelegram(ctx, s, rule, o, limit, &messages, &forum, &topic)
+		err = readTelegram(ctx, s, &rule, isPublic, o, limit, &messages, &forum, &topic)
 	}
 	if err != nil {
 		return nil, err
@@ -342,6 +342,9 @@ func ReadChat(ctx context.Context, s *config.Settings, chat string, o ReadOpts) 
 		messages = []*omap.Map{}
 	}
 	out := omap.New().Set("chat", s.Ref(rule.Alias)).Set("title", rule.Title)
+	if isPublic || rule.Via == config.PublicChannelsKey {
+		out.Set("scope", "public_channel")
+	}
 	if forum || topic != nil {
 		out.Set("forum", true)
 	}
@@ -360,15 +363,15 @@ func ReadChat(ctx context.Context, s *config.Settings, chat string, o ReadOpts) 
 }
 
 // readTelegram — тело ReadChat для Telegram.
-func readTelegram(ctx context.Context, s *config.Settings, rule config.ChatRule, o ReadOpts, limit int,
+func readTelegram(ctx context.Context, s *config.Settings, rule *config.ChatRule, isPublic bool, o ReadOpts, limit int,
 	messages *[]*omap.Map, forum *bool, topic **omap.Map) error {
 	return tgc.Run(ctx, s, tgc.Opts{}, func(ctx context.Context, c *tgc.Conn) error {
-		t, err := c.Resolve(ctx, rule)
+		t, err := resolveReadTargetTitled(ctx, s, c, rule, isPublic)
 		if err != nil {
 			return err
 		}
 		if o.Topic != 0 && len(o.IDs) == 0 {
-			title, err := topicTitle(ctx, c, t, rule, o.Topic)
+			title, err := topicTitle(ctx, c, t, *rule, o.Topic)
 			if err != nil {
 				return err
 			}
@@ -414,7 +417,13 @@ func readTelegram(ctx context.Context, s *config.Settings, rule config.ChatRule,
 		}
 		if o.Transcribe {
 			cache := tgc.TranscriptCache{Dir: s.DataDir()}
-			c.AttachTranscripts(ctx, t, rule, append(*messages, parents...), cache, s.TranscribePerCall, localSTT(s, rule))
+			trRule := *rule
+			loc := localSTT(s, trRule)
+			if isPublic {
+				trRule.Alias = publicCacheAlias(t.ID)
+				loc.Dir = publicDownloadsDir(s, t.ID)
+			}
+			c.AttachTranscripts(ctx, t, trRule, append(*messages, parents...), cache, s.TranscribePerCall, loc)
 		}
 		return nil
 	})
@@ -618,7 +627,7 @@ func DownloadFile(ctx context.Context, s *config.Settings, chat string, messageI
 	if s.Agent != nil {
 		return nil, &Bad{Msg: remoteNoDownload}
 	}
-	rule, err := readable(s, chat)
+	rule, isPublic, err := readableOrPublic(s, chat)
 	if err != nil {
 		return nil, err
 	}
@@ -627,11 +636,15 @@ func DownloadFile(ctx context.Context, s *config.Settings, chat string, messageI
 	}
 	var got *tgc.Downloaded
 	err = tgc.Run(ctx, s, tgc.Opts{}, func(ctx context.Context, c *tgc.Conn) error {
-		t, err := c.Resolve(ctx, rule)
+		t, err := resolveReadTarget(ctx, s, c, rule, isPublic)
 		if err != nil {
 			return err
 		}
-		got, err = c.DownloadFile(ctx, t, messageID, filepath.Join(s.DownloadsDir(), rule.Alias), int64(s.MaxDownloadMB)*1024*1024)
+		dir := filepath.Join(s.DownloadsDir(), rule.Alias)
+		if isPublic {
+			dir = publicDownloadsDir(s, t.ID)
+		}
+		got, err = c.DownloadFile(ctx, t, messageID, dir, int64(s.MaxDownloadMB)*1024*1024)
 		return err
 	})
 	if err != nil {
@@ -719,7 +732,7 @@ func React(ctx context.Context, s *config.Settings, chat string, messageID int, 
 
 // ViewMedia — изображение из разрешённого чата, для показа модели.
 func ViewMedia(ctx context.Context, s *config.Settings, chat string, messageID int) (*omap.Map, *tgc.Image, error) {
-	rule, err := readable(s, chat)
+	rule, isPublic, err := readableOrPublic(s, chat)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -728,7 +741,7 @@ func ViewMedia(ctx context.Context, s *config.Settings, chat string, messageID i
 	}
 	var img *tgc.Image
 	err = tgc.Run(ctx, s, tgc.Opts{}, func(ctx context.Context, c *tgc.Conn) error {
-		t, err := c.Resolve(ctx, rule)
+		t, err := resolveReadTarget(ctx, s, c, rule, isPublic)
 		if err != nil {
 			return err
 		}
@@ -754,7 +767,7 @@ func ViewMedia(ctx context.Context, s *config.Settings, chat string, messageID i
 // текст, но сессию между заходами отпускает: пока Telegram расшифровывает
 // длинную запись, остальные (отправка, чтение) не стоят.
 func TranscribeMessage(ctx context.Context, s *config.Settings, chat string, messageID int, engine string) (*omap.Map, error) {
-	rule, err := readable(s, chat)
+	rule, isPublic, err := readableOrPublic(s, chat)
 	if err != nil {
 		return nil, err
 	}
@@ -778,11 +791,13 @@ func TranscribeMessage(ctx context.Context, s *config.Settings, chat string, mes
 	}
 	cache := tgc.TranscriptCache{Dir: s.DataDir()}
 	key := fmt.Sprintf("%s:%d", rule.Alias, messageID)
-	if cached, ok := cache.Get(key); ok && !cached.Stale(local) &&
-		(engine == "" || engine == "auto" || strings.HasPrefix(cached.Engine, engine)) {
-		out := omap.New().Set("chat", s.Ref(rule.Alias)).Set("message_id", messageID).Set("cached", true)
-		tgc.ApplyTranscript(out, cached)
-		return out, nil
+	if !isPublic {
+		if cached, ok := cache.Get(key); ok && !cached.Stale(local) &&
+			(engine == "" || engine == "auto" || strings.HasPrefix(cached.Engine, engine)) {
+			out := omap.New().Set("chat", s.Ref(rule.Alias)).Set("message_id", messageID).Set("cached", true)
+			tgc.ApplyTranscript(out, cached)
+			return out, nil
+		}
 	}
 	var (
 		duration *float64
@@ -791,12 +806,22 @@ func TranscribeMessage(ctx context.Context, s *config.Settings, chat string, mes
 		got      = tgc.Transcript{Status: "pending"}
 		rpcErr   error
 		tried    tgc.Transcript // что сказала своя расшифровка, если дело дошло до Telegram
+		cachedHit *tgc.Transcript
 	)
 	// своя расшифровка: скачать голосовое, а модель гонять уже без сессии Telegram
 	err = tgc.Run(ctx, s, tgc.Opts{}, func(ctx context.Context, c *tgc.Conn) error {
-		t, err := c.Resolve(ctx, rule)
+		t, err := resolveReadTarget(ctx, s, c, rule, isPublic)
 		if err != nil {
 			return err
+		}
+		if isPublic {
+			key = fmt.Sprintf("%s:%d", publicCacheAlias(t.ID), messageID)
+			local.Dir = publicDownloadsDir(s, t.ID)
+			if cached, ok := cache.Get(key); ok && !cached.Stale(local) &&
+				(engine == "" || engine == "auto" || strings.HasPrefix(cached.Engine, engine)) {
+				cachedHit = &cached
+				return nil
+			}
 		}
 		m, _, err := c.Message(ctx, t, messageID)
 		if err != nil {
@@ -822,6 +847,11 @@ func TranscribeMessage(ctx context.Context, s *config.Settings, chat string, mes
 	if err != nil {
 		return nil, err
 	}
+	if cachedHit != nil {
+		out := omap.New().Set("chat", s.Ref(rule.Alias)).Set("message_id", messageID).Set("cached", true)
+		tgc.ApplyTranscript(out, *cachedHit)
+		return out, nil
+	}
 	if path != "" {
 		done, ok := tgc.LocalFile(ctx, path, local)
 		if ok {
@@ -837,7 +867,7 @@ func TranscribeMessage(ctx context.Context, s *config.Settings, chat string, mes
 	deadline = time.Now().Add(tgc.TranscribeTimeout(duration))
 	for {
 		err := tgc.Run(ctx, s, tgc.Opts{}, func(ctx context.Context, c *tgc.Conn) error {
-			t, err := c.Resolve(ctx, rule)
+			t, err := resolveReadTarget(ctx, s, c, rule, isPublic)
 			if err != nil {
 				return err
 			}
