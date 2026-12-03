@@ -1477,6 +1477,9 @@ func EditDraft(ctx context.Context, s *config.Settings, draftID, text, by string
 		if d.DeleteOf != 0 {
 			return &Bad{"Черновик удаления нельзя править текстом."}
 		}
+		if d.Sticker != "" {
+			return &Bad{"Черновик стикера нельзя править текстом."}
+		}
 		if text == "" && len(d.Files) == 0 {
 			return &Bad{"Пустое сообщение: нужен текст или файлы."}
 		}

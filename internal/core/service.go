@@ -689,8 +689,15 @@ func React(ctx context.Context, s *config.Settings, chat string, messageID int, 
 		return nil, err
 	}
 	emoji = strings.TrimSpace(emoji)
-	if len([]rune(emoji)) > 8 {
-		return nil, &Bad{"Реакция — это один эмодзи, например 👍."}
+	if _, isCustom, cerr := ParseCustomEmojiReaction(emoji); isCustom {
+		if cerr != nil {
+			return nil, cerr
+		}
+		if n := netOf(s); n != nil {
+			return nil, &Bad{"Кастомные эмодзи в реакциях поддерживаются только в Telegram (в " + n.name() + " используй обычный эмодзи)."}
+		}
+	} else if len([]rune(emoji)) > 8 {
+		return nil, &Bad{"Реакция — это один эмодзи, например 👍, или кастомный custom:<id>."}
 	}
 	var reactions []*omap.Map
 	if n := netOf(s); n != nil {
@@ -1263,6 +1270,7 @@ type draftSender interface {
 	SendFiles(ctx context.Context, t tgc.Target, files []tgc.OutFile, reply *int64) ([]int, error)
 	SendPoll(ctx context.Context, t tgc.Target, p tgc.PollOut, reply *int64) (*omap.Map, error)
 	SendVote(ctx context.Context, t tgc.Target, msgID int, options []int) (*omap.Map, error)
+	SendSticker(ctx context.Context, t tgc.Target, pack string, docID int64, reply *int64) (*omap.Map, error)
 	Message(ctx context.Context, t tgc.Target, id int) (tg.MessageClass, *tgc.Batch, error)
 	DeleteMessages(ctx context.Context, t tgc.Target, ids []int) error
 }
@@ -1318,6 +1326,13 @@ func sendDraftBody(ctx context.Context, c draftSender, t tgc.Target, d *outbox.D
 	}
 	if d.Vote != nil {
 		return c.SendVote(ctx, t, int(d.Vote.MessageID), d.Vote.Options)
+	}
+	if d.Sticker != "" {
+		pack, docID, err := ParseStickerRef(d.Sticker)
+		if err != nil {
+			return nil, &tgc.PreSend{Err: err}
+		}
+		return c.SendSticker(ctx, t, pack, docID, d.ReplyTo)
 	}
 	result := omap.New()
 	if d.Text != "" {
@@ -1600,6 +1615,9 @@ func ListDrafts(s *config.Settings, status string) (*omap.Map, error) {
 		}
 		if d.Vote != nil {
 			row.Set("vote", d.Vote)
+		}
+		if d.Sticker != "" {
+			row.Set("sticker", d.Sticker)
 		}
 		row.Set("status", d.Status).Set("text", d.Text).
 			Set("created_at", d.CreatedAt).Set("expires_at", d.ExpiresAt).Set("message_id", d.MessageID)

@@ -134,6 +134,8 @@ type Draft struct {
 	Vote *VoteSpec
 	// Bot — не сообщение, а действие в BotFather
 	Bot *BotSpec
+	// Sticker — отправка стикера в виде "<pack>/<document_id>" (без текста и файлов)
+	Sticker string
 	// CardDue — окончательный итог (отправлено, отменено, протухло) в
 	// карточке ещё не показан: ставит та же запись, что меняет статус
 	// (MarkSent, Cancel, протухание), CardDueAt — когда; снимает показ
@@ -152,7 +154,7 @@ var known = map[string]bool{
 	"bot_message_id": true, "fmt": true, "files": true, "send_error": true, "note": true,
 	"history": true, "send_at": true, "topic": true, "topic_title": true, "edit_of": true, "edit_old": true,
 	"delete_of": true, "delete_old": true, "delete_peer": true, "peer_id": true, "scheduled": true, "repaired": true,
-	"poll": true, "vote": true, "bot": true, "card_due": true, "card_due_at": true,
+	"poll": true, "vote": true, "bot": true, "sticker": true, "card_due": true, "card_due_at": true,
 }
 
 func (d *Draft) MarshalJSON() ([]byte, error) {
@@ -206,6 +208,9 @@ func (d *Draft) MarshalJSON() ([]byte, error) {
 	if d.Bot != nil {
 		m.Set("bot", d.Bot)
 	}
+	if d.Sticker != "" {
+		m.Set("sticker", d.Sticker)
+	}
 	if d.CardDue {
 		m.Set("card_due", true)
 		m.Set("card_due_at", d.CardDueAt)
@@ -250,6 +255,7 @@ func (d *Draft) UnmarshalJSON(data []byte) error {
 		Poll         *PollSpec         `json:"poll"`
 		Vote         *VoteSpec         `json:"vote"`
 		Bot          *BotSpec          `json:"bot"`
+		Sticker      string            `json:"sticker"`
 		CardDue      bool              `json:"card_due"`
 		CardDueAt    string            `json:"card_due_at"`
 	}
@@ -264,7 +270,7 @@ func (d *Draft) UnmarshalJSON(data []byte) error {
 		Topic: aux.Topic, TopicTitle: aux.TopicTitle, EditOf: aux.EditOf, EditOld: aux.EditOld,
 		DeleteOf: aux.DeleteOf, DeleteOld: aux.DeleteOld, DeletePeer: aux.DeletePeer, PeerID: aux.PeerID,
 		Scheduled: aux.Scheduled, Repaired: aux.Repaired, Poll: aux.Poll, Vote: aux.Vote,
-		Bot: aux.Bot, CardDue: aux.CardDue, CardDueAt: aux.CardDueAt,
+		Bot: aux.Bot, Sticker: aux.Sticker, CardDue: aux.CardDue, CardDueAt: aux.CardDueAt,
 	}
 	if d.Status == "" {
 		d.Status = Pending
@@ -374,6 +380,8 @@ type CreateOpts struct {
 	Vote *VoteSpec
 	// Bot — действие в BotFather вместо сообщения
 	Bot *BotSpec
+	// Sticker — отправка стикера "<pack>/<document_id>" вместо текста и файлов
+	Sticker string
 }
 
 // ApprovedBy — кем одобрен черновик (последнее событие approved).

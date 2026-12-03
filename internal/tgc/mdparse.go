@@ -1,6 +1,7 @@
 package tgc
 
 import (
+	"strconv"
 	"strings"
 	"unicode/utf16"
 
@@ -66,6 +67,32 @@ func (p *mdParser) parse(s string) {
 				p.entities = append(p.entities, &tg.MessageEntityCode{Offset: start, Length: p.offset - start})
 				i += 1 + end + 1
 				continue
+			}
+		}
+		if strings.HasPrefix(rest, "![") {
+			if closeText := strings.Index(rest[2:], "]("); closeText > 0 {
+				text := rest[2 : 2+closeText]
+				after := rest[2+closeText+2:]
+				if closeURL := strings.IndexByte(after, ')'); closeURL > 0 {
+					url := strings.TrimSpace(after[:closeURL])
+					if rawID, ok := strings.CutPrefix(url, "tg://emoji?id="); ok && !strings.Contains(text, "\n") {
+						if docID, err := strconv.ParseInt(rawID, 10, 64); err == nil && docID > 0 {
+							start := p.offset
+							p.emit(text)
+							if n := p.offset - start; n > 0 {
+								p.entities = append(p.entities, &tg.MessageEntityCustomEmoji{
+									Offset:     start,
+									Length:     n,
+									DocumentID: docID,
+								})
+							}
+						} else {
+							p.emit(rest[:2+closeText+2+closeURL+1])
+						}
+						i += 2 + closeText + 2 + closeURL + 1
+						continue
+					}
+				}
 			}
 		}
 		if rest[0] == '[' {

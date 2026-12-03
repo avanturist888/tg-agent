@@ -193,6 +193,7 @@ func (o *Outbox) Create(opts CreateOpts) (*Draft, error) {
 		Poll:       opts.Poll,
 		Vote:       opts.Vote,
 		Bot:        opts.Bot,
+		Sticker:    opts.Sticker,
 	}
 	if opts.SendAt != nil {
 		at := audit.FormatTime(*opts.SendAt)

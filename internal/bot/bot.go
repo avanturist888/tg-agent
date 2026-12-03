@@ -272,6 +272,9 @@ func heading(d *outbox.Draft) string {
 		if d.Bot != nil {
 			return who + " выполняет действие в BotFather (автоотправка)"
 		}
+		if d.Sticker != "" {
+			return who + " отправляет стикер (автоотправка)"
+		}
 		return who + " отправляет сообщение (автоотправка)"
 	}
 	if d.Poll != nil {
@@ -282,6 +285,9 @@ func heading(d *outbox.Draft) string {
 	}
 	if d.Bot != nil {
 		return who + " просит выполнить действие в BotFather"
+	}
+	if d.Sticker != "" {
+		return who + " просит отправить стикер"
 	}
 	return who + " просит отправить сообщение"
 }
@@ -338,6 +344,8 @@ func CardMarkdown(d *outbox.Draft, title, note, status string) string {
 		body = "🗳 " + MDEscape(voteLine(d.Vote))
 	} else if d.Bot != nil {
 		body = "🤖 " + MDEscape(BotLine(d.Bot))
+	} else if d.Sticker != "" {
+		body = "🧩 Стикер: " + MDEscape(d.Sticker)
 	} else if d.Text != "" {
 		if d.Fmt == "markdown" {
 			body = richtext.EscapeDollars(richtext.PreserveBreaks(d.Text))
@@ -487,6 +495,8 @@ func CardHTML(d *outbox.Draft, title, note, status string) string {
 		body = "🗳 " + html.EscapeString(voteLine(d.Vote))
 	} else if d.Bot != nil {
 		body = "🤖 " + html.EscapeString(BotLine(d.Bot))
+	} else if d.Sticker != "" {
+		body = "🧩 Стикер: " + html.EscapeString(d.Sticker)
 	}
 	card := strings.Join(head, "\n") + "\n\n" + body
 	if status != "" {

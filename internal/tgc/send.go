@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -492,18 +493,27 @@ func (c *Conn) AvailableReactions(ctx context.Context) ([]string, error) {
 }
 
 // SetReaction — поставить реакцию от аккаунта владельца (emoji == "" — снять свою).
+// Поддерживает стандартный эмодзи и кастомный Premium-эмодзи в виде "custom:<document_id>".
 func (c *Conn) SetReaction(ctx context.Context, t Target, msgID int, emoji string) ([]*omap.Map, error) {
 	var reaction []tg.ReactionClass
 	if emoji != "" {
-		emoji = NormalizeEmoji(emoji)
-		allowed, err := c.AvailableReactions(ctx)
-		if err != nil {
-			return nil, err
+		if rawID, ok := strings.CutPrefix(emoji, "custom:"); ok {
+			docID, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
+			if err != nil || docID <= 0 {
+				return nil, &Bad{"Неверный id кастомного эмодзи: нужен формат custom:<число>."}
+			}
+			reaction = []tg.ReactionClass{&tg.ReactionCustomEmoji{DocumentID: docID}}
+		} else {
+			emoji = NormalizeEmoji(emoji)
+			allowed, err := c.AvailableReactions(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if len(allowed) > 0 && !contains(allowed, emoji) {
+				return nil, &Bad{fmt.Sprintf("«%s» нет среди реакций Telegram. Доступны: %s", emoji, strings.Join(allowed, " "))}
+			}
+			reaction = []tg.ReactionClass{&tg.ReactionEmoji{Emoticon: emoji}}
 		}
-		if len(allowed) > 0 && !contains(allowed, emoji) {
-			return nil, &Bad{fmt.Sprintf("«%s» нет среди реакций Telegram. Доступны: %s", emoji, strings.Join(allowed, " "))}
-		}
-		reaction = []tg.ReactionClass{&tg.ReactionEmoji{Emoticon: emoji}}
 	}
 	req := &tg.MessagesSendReactionRequest{Peer: t.Input, MsgID: msgID}
 	req.SetReaction(reaction)

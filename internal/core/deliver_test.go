@@ -48,6 +48,11 @@ func (f *fakeSender) SendVote(_ context.Context, target tgc.Target, msgID int, _
 	return omap.New().Set("message_id", msgID).Set("format", "vote"), nil
 }
 
+func (f *fakeSender) SendSticker(_ context.Context, target tgc.Target, _ string, _ int64, _ *int64) (*omap.Map, error) {
+	f.lastTarget = target
+	return omap.New().Set("message_id", 901).Set("format", "sticker"), nil
+}
+
 func (f *fakeSender) Message(_ context.Context, target tgc.Target, id int) (tg.MessageClass, *tgc.Batch, error) {
 	f.lastTarget = target
 	if f.msgErr != nil {

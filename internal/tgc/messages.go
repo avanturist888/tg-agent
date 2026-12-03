@@ -624,6 +624,9 @@ func (c *Conn) Serialize(m tg.MessageClass, b *Batch) *omap.Map {
 		if ms := mentions(v, b); ms != nil {
 			out.Set("mentions", ms) // кого упомянули, в том числе людей без username
 		}
+		if ce := customEmojis(v); ce != nil {
+			out.Set("custom_emojis", ce)
+		}
 		if fwd := forwardedFrom(v, b); fwd != nil {
 			out.Set("forwarded_from", fwd) // from — тот, кто переслал
 		}
@@ -648,6 +651,10 @@ func (c *Conn) Serialize(m tg.MessageClass, b *Batch) *omap.Map {
 				name = f.Name
 			}
 			out.Set("file", omap.New().Set("name", name).Set("size", f.Size).Set("mime_type", f.MIME))
+		} else if doc := DocumentOf(v); doc != nil && isSticker(doc) {
+			alt, _ := stickerAlt(doc)
+			st := omap.New().Set("id", strconv.FormatInt(doc.ID, 10)).Set("emoji", alt).Set("format", stickerFormat(doc))
+			out.Set("sticker", st)
 		}
 		if f := File(v); f != nil && f.Duration != nil && *f.Duration != 0 {
 			switch label {

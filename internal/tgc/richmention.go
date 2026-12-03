@@ -24,9 +24,32 @@ import (
 	"tgagent/internal/richtext"
 )
 
-var mentionLink = regexp.MustCompile(`\]\(\s*tg://user\?id=(\d+)\s*\)`)
+var (
+	mentionLink      = regexp.MustCompile(`\]\(\s*tg://user\?id=(\d+)\s*\)`)
+	emojiLink        = regexp.MustCompile(`!\[([^\[\]\n]+)\]\(\s*tg://emoji\?id=(\d+)\s*\)`)
+	emojiStubRestore = regexp.MustCompile(`\[([^\[\]\n]+)\]\(` + regexp.QuoteMeta(emojiStub) + `(\d+)\)`)
+)
 
-const mentionStub = "https://tg-agent.invalid/mention/"
+const (
+	mentionStub = "https://tg-agent.invalid/mention/"
+	emojiStub   = "https://tg-agent.invalid/emoji/"
+)
+
+// stubCustomEmoji — ![🔥](tg://emoji?id=…) → обычная ссылка-заглушка,
+// чтобы сервер разобрал markdown в TextURL, а unstub собрал TextCustomEmoji.
+func stubCustomEmoji(text string) (string, int) {
+	n := 0
+	out := emojiLink.ReplaceAllStringFunc(text, func(m string) string {
+		sub := emojiLink.FindStringSubmatch(m)
+		id, err := strconv.ParseInt(sub[2], 10, 64)
+		if err != nil || id <= 0 {
+			return m
+		}
+		n++
+		return "[" + sub[1] + "](" + emojiStub + strconv.FormatInt(id, 10) + ")"
+	})
+	return out, n
+}
 
 // stubMentions — ссылки на людей, чей access_hash известен, → заглушки.
 // users — id → access_hash заменённых.
@@ -65,6 +88,14 @@ func unstub(v reflect.Value, found map[int64]bool) {
 				found[id] = true
 				return
 			}
+			if id, err := strconv.ParseInt(strings.TrimPrefix(u.URL, emojiStub), 10, 64); err == nil && id > 0 && strings.HasPrefix(u.URL, emojiStub) {
+				alt := richtext.Text(u.Text)
+				if alt == "" {
+					alt = "⭐"
+				}
+				v.Set(reflect.ValueOf(tg.RichTextClass(&tg.TextCustomEmoji{DocumentID: id, Alt: alt})))
+				return
+			}
 		}
 		unstub(v.Elem(), found)
 	case reflect.Struct:
@@ -78,8 +109,18 @@ func unstub(v reflect.Value, found map[int64]bool) {
 			unstub(v.Index(i), found)
 		}
 	case reflect.String:
-		if v.CanSet() && strings.Contains(v.String(), mentionStub) {
-			v.SetString(strings.ReplaceAll(v.String(), mentionStub, "tg://user?id="))
+		if v.CanSet() {
+			s := v.String()
+			if strings.Contains(s, mentionStub) {
+				s = strings.ReplaceAll(s, mentionStub, "tg://user?id=")
+			}
+			if strings.Contains(s, emojiStub) {
+				s = emojiStubRestore.ReplaceAllString(s, "![$1](tg://emoji?id=$2)")
+				s = strings.ReplaceAll(s, emojiStub, "tg://emoji?id=")
+			}
+			if s != v.String() {
+				v.SetString(s)
+			}
 		}
 	}
 }
@@ -90,11 +131,21 @@ func (c *Conn) richInput(ctx context.Context, text string) (tg.InputRichMessageC
 	text = richtext.PreserveBreaks(text)
 	text = richtext.EscapeDollars(text)
 	md := &tg.InputRichMessageMarkdown{Markdown: text}
-	if c == nil || c.Peers == nil || !mentionLink.MatchString(text) {
+	hasMentions := c != nil && c.Peers != nil && mentionLink.MatchString(text)
+	hasEmoji := c != nil && c.API != nil && emojiLink.MatchString(text)
+	if !hasMentions && !hasEmoji {
 		return md, nil
 	}
-	stubbed, users := stubMentions(text, c.Peers.user)
-	if len(users) == 0 {
+	stubbed := text
+	var users map[int64]int64
+	if hasMentions {
+		stubbed, users = stubMentions(stubbed, c.Peers.user)
+	}
+	emojiCount := 0
+	if hasEmoji {
+		stubbed, emojiCount = stubCustomEmoji(stubbed)
+	}
+	if len(users) == 0 && emojiCount == 0 {
 		return md, nil
 	}
 	blocks, err := c.parseRich(ctx, stubbed)
@@ -128,14 +179,20 @@ func (c *Conn) parseRich(ctx context.Context, markdown string) ([]tg.PageBlockCl
 	}
 	req := &tg.MessagesSaveDraftRequest{Peer: &tg.InputPeerSelf{}, NoWebpage: true}
 	req.SetRichMessage(&tg.InputRichMessageMarkdown{Markdown: markdown})
-	if _, err := c.API.MessagesSaveDraft(ctx, req); err != nil {
-		return nil, err
-	}
+	// Регистрируем восстановление ДО записи: если запрос ушёл на сервер, но
+	// ответ оборвался/вышел по таймауту, прежний черновик Избранного не потеряется.
 	defer func() {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		_, _ = c.API.MessagesSaveDraft(rctx, restoreDraft(prev))
+		restore := restoreDraft(prev)
+		if _, rerr := c.API.MessagesSaveDraft(rctx, restore); rerr != nil {
+			time.Sleep(300 * time.Millisecond)
+			_, _ = c.API.MessagesSaveDraft(rctx, restore)
+		}
 	}()
+	if _, err := c.API.MessagesSaveDraft(ctx, req); err != nil {
+		return nil, err
+	}
 	d, err := c.selfDraft(ctx)
 	if err != nil {
 		return nil, err

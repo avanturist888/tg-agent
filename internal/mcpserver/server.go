@@ -262,9 +262,19 @@ type searchPublicIn struct {
 	Account string `json:"account,omitempty" jsonschema:"аккаунт Telegram (по умолчанию основной)"`
 }
 
+type stickersIn struct {
+	Kind    string `json:"kind,omitempty" jsonschema:"emoji (кастомные эмодзи, по умолчанию) или sticker (стикеры)"`
+	Pack    string `json:"pack,omitempty" jsonschema:"short_name пака — показать его элементы (без pack — список установленных паков)"`
+	Query   string `json:"query,omitempty" jsonschema:"фильтр по названию пака или базовому эмодзи"`
+	ViewID  string `json:"view_id,omitempty" jsonschema:"id стикера/эмодзи — вернуть превью-картинку (для стикера укажи ещё pack)"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"сколько вернуть (по умолчанию 50/100, макс 200)"`
+	Account string `json:"account,omitempty" jsonschema:"аккаунт Telegram (по умолчанию основной)"`
+}
+
 type draftIn struct {
 	Chat    string   `json:"chat" jsonschema:"alias из tg_list_chats"`
 	Text    string   `json:"text,omitempty" jsonschema:"текст (Markdown по умолчанию)"`
+	Sticker string   `json:"sticker,omitempty" jsonschema:"стикер '<pack>/<id>' из tg_stickers (отдельно от text/files)"`
 	ReplyTo *int64   `json:"reply_to,omitempty" jsonschema:"id сообщения, на которое отвечаем"`
 	Note    string   `json:"note,omitempty" jsonschema:"зачем это сообщение и из какого проекта"`
 	Format  string   `json:"format,omitempty" jsonschema:"markdown (по умолчанию) или plain"`
@@ -598,12 +608,55 @@ send=true — с отправкой. Ждать решение — tg_wait_acces
 			})
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "tg_draft_message", Description: `Подготовить сообщение к отправке. САМО НЕ ОТПРАВЛЯЕТ (кроме auto_send=true: уйдёт само в send_at, отмена — tg_cancel_draft).
+	mcp.AddTool(server, &mcp.Tool{Name: "tg_stickers", Annotations: readOnly,
+		Description: "Установленные паки кастомных эмодзи (kind='emoji') и стикеров (kind='sticker'), их элементы (pack=<short_name>) и превью-картинка (view_id=<id>)."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in stickersIn) (*mcp.CallToolResult, any, error) {
+			if strings.TrimSpace(in.ViewID) != "" {
+				s, err := load(ctx)
+				if err != nil {
+					return text(errorText(err)), nil, nil
+				}
+				if err := checkAccount(in.Account); err != nil {
+					return text(errorText(err)), nil, nil
+				}
+				ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+				defer cancel()
+				img, err := core.ViewSticker(ctx, s, in.Pack, in.ViewID)
+				if err != nil {
+					return text(errorText(err)), nil, nil
+				}
+				meta := omap.New().Set("kind", img.Kind).Set("id", strings.TrimSpace(in.ViewID)).Set("format", img.Format)
+				if p := strings.TrimSpace(in.Pack); p != "" {
+					meta.Set("pack", p)
+				}
+				if img.Caption != "" {
+					meta.Set("caption", img.Caption)
+				}
+				return &mcp.CallToolResult{Content: []mcp.Content{
+					&mcp.TextContent{Text: secret.Mask(omap.Pretty(meta))},
+					&mcp.ImageContent{Data: img.Data, MIMEType: "image/" + img.Format},
+				}}, nil, nil
+			}
+			return run(ctx, 2*time.Minute, func(ctx context.Context, s *config.Settings) (*omap.Map, error) {
+				if err := checkAccount(in.Account); err != nil {
+					return nil, err
+				}
+				return core.Stickers(ctx, s, in.Kind, in.Pack, in.Query, in.Limit)
+			})
+		})
+
+	mcp.AddTool(server, &mcp.Tool{Name: "tg_draft_message", Description: `Подготовить сообщение или стикер к отправке. САМО НЕ ОТПРАВЛЯЕТ (кроме auto_send=true: уйдёт само в send_at, отмена — tg_cancel_draft).
 В bot_approval карточка уходит владельцу в бот → жди tg_wait_approval(draft_id); текст в чат не дублируй.
-text: Markdown по умолчанию (format="plain" — как есть), до 32768 символов; упоминание без username — [Имя](tg://user?id=<id>).
-files: до 10 локальных путей (jpg/png → фото, mp3/m4a/m4b → аудио, остальное → документ; as_files=true — всё документами; секреты и файлы tg-agent запрещены).`},
+text: Markdown по умолчанию (format="plain" — как есть), до 32768 символов; упоминание — [Имя](tg://user?id=<id>), кастомный эмодзи — ![🔥](tg://emoji?id=<id>) (id из tg_stickers).
+sticker: '<pack>/<id>' из tg_stickers (без text/files). files: до 10 путей (as_files=true — документами; секреты запрещены).`},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in draftIn) (*mcp.CallToolResult, any, error) {
 			return run(ctx, 10*time.Minute, func(ctx context.Context, s *config.Settings) (*omap.Map, error) {
+				if strings.TrimSpace(in.Sticker) != "" {
+					if strings.TrimSpace(in.Text) != "" || len(in.Files) > 0 {
+						return nil, &core.Bad{Msg: "Стикер отправляется отдельным сообщением — без text и files."}
+					}
+					return core.DraftSticker(ctx, s, in.Chat, in.Sticker, in.ReplyTo, in.Note, in.Topic)
+				}
 				return core.DraftMessage(ctx, s, in.Chat, in.Text, in.ReplyTo, in.Note, in.Format, in.Files, in.AsFiles, in.Topic)
 			})
 		})
@@ -664,7 +717,7 @@ files: до 10 локальных путей (jpg/png → фото, mp3/m4a/m4b 
 			})
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "tg_react", Description: `Поставить/снять (remove=true) стандартную реакцию Telegram в чате с can_send=true (сразу, без карточки; в чатах с карточкой — только по просьбе владельца). Заменяет прежнюю реакцию владельца.`},
+	mcp.AddTool(server, &mcp.Tool{Name: "tg_react", Description: `Поставить/снять (remove=true) реакцию Telegram (обычный эмодзи или кастомный 'custom:<id>' из tg_stickers) в чате с can_send=true (сразу, без карточки; в чатах с карточкой — только по просьбе владельца).`},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in reactIn) (*mcp.CallToolResult, any, error) {
 			emoji := in.Emoji
 			if emoji == "" {
