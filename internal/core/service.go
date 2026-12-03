@@ -956,13 +956,16 @@ func durVal(d *float64) any {
 	return *d
 }
 
-// sentAs — как файл уйдёт: photo, audio или document.
+// sentAs — как файл уйдёт: photo, audio, video или document.
 func sentAs(f outbox.FileSnap) string {
 	if f.Kind == outbox.KindPhoto {
 		return "photo"
 	}
 	if f.Kind == outbox.KindAudio {
 		return "audio"
+	}
+	if f.Kind == outbox.KindVideo {
+		return "video"
 	}
 	return "document"
 }
@@ -1345,7 +1348,12 @@ func sendDraftBody(ctx context.Context, c draftSender, t tgc.Target, d *outbox.D
 	if len(d.Files) > 0 {
 		files := make([]tgc.OutFile, len(d.Files))
 		for i, f := range d.Files {
-			files[i] = tgc.OutFile{Path: f.Path, Photo: f.Kind == outbox.KindPhoto, Audio: f.Kind == outbox.KindAudio}
+			files[i] = tgc.OutFile{
+				Path:  f.Path,
+				Photo: f.Kind == outbox.KindPhoto,
+				Audio: f.Kind == outbox.KindAudio,
+				Video: f.Kind == outbox.KindVideo,
+			}
 		}
 		// без текста файлы отвечают на reply_to сами, с текстом — идут следом
 		reply := d.ReplyTo

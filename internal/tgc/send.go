@@ -179,11 +179,12 @@ func mimeOf(path string) string {
 }
 
 // OutFile — файл к отправке: Photo — фотографией (видна прямо в ленте),
-// иначе документом без пережатия.
+// Audio — аудиотреком, Video — inline-видео со стримингом, иначе документом.
 type OutFile struct {
 	Path  string
 	Photo bool
 	Audio bool
+	Video bool
 }
 
 // PreSend — сбой до отправляющего запроса (файл не загрузился, медиа не
@@ -203,13 +204,15 @@ func BeforeSend(err error) bool {
 // другим — смешивать их в одном альбоме Telegram не даёт. reply получает
 // первый альбом.
 func (c *Conn) SendFiles(ctx context.Context, t Target, files []OutFile, reply *int64) ([]int, error) {
-	var photos, docs, voices, audio []string
+	var photos, docs, voices, audio, videos []string
 	for _, f := range files {
 		switch {
 		case f.Photo:
 			photos = append(photos, f.Path)
 		case f.Audio:
 			audio = append(audio, f.Path)
+		case f.Video:
+			videos = append(videos, f.Path)
 		case isVoiceFile(f.Path):
 			voices = append(voices, f.Path)
 		default:
@@ -221,6 +224,14 @@ func (c *Conn) SendFiles(ctx context.Context, t Target, files []OutFile, reply *
 	// photo/document groups. A failure preserves the already sent IDs.
 	for _, p := range audio {
 		got, err := c.sendAudio(ctx, t, p, reply)
+		if err != nil {
+			return ids, err
+		}
+		ids = append(ids, got...)
+		reply = nil
+	}
+	for _, p := range videos {
+		got, err := c.sendVideo(ctx, t, p, reply)
 		if err != nil {
 			return ids, err
 		}

@@ -132,6 +132,37 @@ func TestAudioSnapshotAndForceDocument(t *testing.T) {
 	}
 }
 
+func TestSnapshotVideoKind(t *testing.T) {
+	old := config.Root
+	config.Root = t.TempDir()
+	t.Cleanup(func() { config.Root = old })
+	src := filepath.Join(t.TempDir(), "ep01.MP4")
+	if err := os.WriteFile(src, []byte("synthetic mp4"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &config.Settings{MaxFileMB: 50}
+	for _, tc := range []struct {
+		id      string
+		asFiles bool
+		network string
+		want    string
+	}{
+		{"video", false, "", outbox.KindVideo},
+		{"forced", true, "", ""},
+		{"wa", false, config.NetWA, ""},
+		{"max", false, config.NetMAX, ""},
+	} {
+		s.Network = tc.network
+		got, err := Snapshot(s, tc.id, []string{src}, tc.asFiles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Kind != tc.want {
+			t.Fatalf("%s: got %+v, want kind=%q", tc.id, got, tc.want)
+		}
+	}
+}
+
 func TestDenied(t *testing.T) {
 	for _, p := range []string{`C:\x\.env`, `C:\x\.env.production`, `C:\u\.ssh\config`, `D:\keys\server.pem`, `C:\a\user.session`} {
 		if deniedReason(p) == "" {

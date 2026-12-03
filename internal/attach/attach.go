@@ -133,7 +133,7 @@ type checkedFile struct {
 	size int64
 }
 
-func snapshotInto(target string, ok []checkedFile, asFiles, audio bool) ([]outbox.FileSnap, error) {
+func snapshotInto(target string, ok []checkedFile, asFiles, telegram bool) ([]outbox.FileSnap, error) {
 	var result []outbox.FileSnap
 	for i, c := range ok {
 		// своя подпапка на файл: имя остаётся исходным — Telegram берёт его
@@ -157,10 +157,12 @@ func snapshotInto(target string, ok []checkedFile, asFiles, audio bool) ([]outbo
 				snap.Name = outName
 				snap.Size = outSize
 				snap.Kind = outbox.KindPhoto
-			} else if audio {
+			} else if telegram {
 				switch strings.ToLower(filepath.Ext(copyPath)) {
 				case ".mp3", ".m4a", ".m4b":
 					snap.Kind = outbox.KindAudio
+				case ".mp4":
+					snap.Kind = outbox.KindVideo
 				}
 			}
 		}

@@ -88,6 +88,9 @@ const KindPhoto = "photo"
 // KindAudio — аудиотрек в плеере Telegram, не голосовое сообщение.
 const KindAudio = "audio"
 
+// KindVideo — видео в ленте Telegram (inline со стримингом), не файл-документ.
+const KindVideo = "video"
+
 // Draft — черновик сообщения.
 type Draft struct {
 	ID           string
