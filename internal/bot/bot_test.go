@@ -25,9 +25,29 @@ func TestCardMarkdownPreservesBreaksForMarkdownDraft(t *testing.T) {
 		Text: "*не жирный*\nвторая строка",
 	}
 	plainCard := CardMarkdown(plainDraft, "Тест", "", "")
-	wantPlain := MDEscape(plainDraft.Text)
+	wantPlain := `\*не жирный\*  ` + "\nвторая строка"
 	if !strings.HasSuffix(plainCard, "\n\n"+wantPlain) {
 		t.Fatalf("CardMarkdown plain body:\ngot:\n%q\nwant suffix:\n%q", plainCard, wantPlain)
+	}
+
+	pollDraft := &outbox.Draft{
+		Chat: "test",
+		Poll: &outbox.PollSpec{Question: "Куда?\nСейчас", Options: []string{"А", "Б"}},
+	}
+	pollCard := CardMarkdown(pollDraft, "Тест", "", "")
+	if !strings.Contains(pollCard, "Куда?  \nСейчас") || !strings.Contains(pollCard, `1\. А  `+"\n"+`2\. Б`) {
+		t.Fatalf("CardMarkdown poll missing hard line breaks:\n%q", pollCard)
+	}
+
+	editDraft := &outbox.Draft{
+		Chat:    "test",
+		EditOf:  10,
+		EditOld: "строка 1\r\nстрока 2",
+		Text:    "новый текст",
+	}
+	editCard := CardMarkdown(editDraft, "Тест", "", "")
+	if !strings.Contains(editCard, "> строка 1  \n> строка 2") {
+		t.Fatalf("CardMarkdown quoteMD missing hard line break:\n%q", editCard)
 	}
 }
 

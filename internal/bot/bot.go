@@ -312,7 +312,7 @@ func CardMarkdown(d *outbox.Draft, title, note, status string) string {
 		head = append(head, "Тема: **"+MDEscape(topicLabel(d))+"**")
 	}
 	if note != "" {
-		head = append(head, "Повод: "+MDEscape(note))
+		head = append(head, "Повод: "+richtext.PreserveBreaks(MDEscape(note)))
 	}
 	if d.ReplyTo != nil {
 		head = append(head, fmt.Sprintf("Ответом на сообщение #%d", *d.ReplyTo))
@@ -341,7 +341,7 @@ func CardMarkdown(d *outbox.Draft, title, note, status string) string {
 	} else if d.Poll != nil {
 		body = pollMD(d.Poll)
 	} else if d.Vote != nil {
-		body = "🗳 " + MDEscape(voteLine(d.Vote))
+		body = "🗳 " + richtext.PreserveBreaks(MDEscape(voteLine(d.Vote)))
 	} else if d.Bot != nil {
 		body = "🤖 " + MDEscape(BotLine(d.Bot))
 	} else if d.Sticker != "" {
@@ -350,7 +350,7 @@ func CardMarkdown(d *outbox.Draft, title, note, status string) string {
 		if d.Fmt == "markdown" {
 			body = richtext.EscapeDollars(richtext.PreserveBreaks(d.Text))
 		} else {
-			body = MDEscape(d.Text)
+			body = richtext.PreserveBreaks(MDEscape(d.Text))
 		}
 	}
 	card := strings.Join(head, "\n\n") + "\n\n" + Separator + "\n\n" + body
@@ -428,7 +428,7 @@ func pollMD(p *outbox.PollSpec) string {
 	if p.Solution != "" {
 		out += "\n\nПояснение: " + MDEscape(p.Solution)
 	}
-	return out
+	return richtext.PreserveBreaks(out)
 }
 
 func pollHTML(p *outbox.PollSpec) string {
@@ -446,11 +446,13 @@ func pollHTML(p *outbox.PollSpec) string {
 
 // quoteMD — прежний текст цитатой, без разметки (как простой текст).
 func quoteMD(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
 	lines := strings.Split(MDEscape(text), "\n")
 	for i, l := range lines {
 		lines[i] = "> " + l
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "  \n")
 }
 
 // CardHTML — запасная карточка на старом HTML, если rich markdown не прошёл.

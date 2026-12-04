@@ -26,6 +26,7 @@ import (
 	"tgagent/internal/lock"
 	"tgagent/internal/omap"
 	"tgagent/internal/outbox"
+	"tgagent/internal/richtext"
 	"tgagent/internal/store"
 	"tgagent/internal/tgc"
 )
@@ -395,7 +396,7 @@ func accessCardMarkdown(r *accessRequest, existing *config.ChatRule, status stri
 	if status != "" {
 		b.WriteString("\n" + status)
 	}
-	return b.String()
+	return richtext.PreserveBreaks(b.String())
 }
 
 func accessKeyboard(s *config.Settings, r *accessRequest) map[string]any {

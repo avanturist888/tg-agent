@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"tgagent/internal/config"
@@ -93,5 +94,43 @@ func TestFoldersClosedForRemoteAgents(t *testing.T) {
 	}
 	if _, err := WaitAccess(ctx, s, "x", 1); !errors.As(err, &d) {
 		t.Errorf("tg_wait_access: %v", err)
+	}
+}
+
+func TestAccessCardsPreserveLineBreaks(t *testing.T) {
+	chatReq := &accessRequest{
+		Title:    "Кирилл",
+		Kind:     "user",
+		Username: "sargos",
+		Read:     true,
+		Send:     true,
+		Reason:   "строка 1\nстрока 2",
+	}
+	chatCard := accessCardMarkdown(chatReq, &config.ChatRule{Alias: "kirill", Read: true}, "")
+	for _, want := range []string{
+		"@sargos  \n**Просит:**",
+		"чтение и отправка  \n**Сейчас:**",
+		"(`kirill`)  \n**Зачем:**",
+		"строка 1  \nстрока 2",
+	} {
+		if !strings.Contains(chatCard, want) {
+			t.Fatalf("accessCardMarkdown missing %q:\n%q", want, chatCard)
+		}
+	}
+
+	pubReq := &accessRequest{
+		Scope:  scopePublic,
+		Count:  3,
+		Sample: []string{"@a", "@b"},
+		Reason: "нужны каналы",
+	}
+	pubCard := accessCardMarkdown(pubReq, nil, "")
+	for _, want := range []string{
+		"…  \n**Просит:**",
+		"откроются сами  \n**Зачем:**",
+	} {
+		if !strings.Contains(pubCard, want) {
+			t.Fatalf("setCardMarkdown(public) missing %q:\n%q", want, pubCard)
+		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"tgagent/internal/config"
 	"tgagent/internal/omap"
 	"tgagent/internal/outbox"
+	"tgagent/internal/richtext"
 	"tgagent/internal/tgc"
 )
 
@@ -334,7 +335,7 @@ func setCardMarkdown(r *accessRequest, status string) string {
 	if status != "" {
 		b.WriteString("\n" + status)
 	}
-	return b.String()
+	return richtext.PreserveBreaks(b.String())
 }
 
 // grantSet — записать решение владельца в chats.toml.
