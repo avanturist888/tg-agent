@@ -62,8 +62,8 @@ github.com/gotd/log/logzap v0.1.1 h1:O6l7d8HUbODe+UMcrM47eXYDwdJ6RNmpQejLjrlcEIQ
 github.com/gotd/log/logzap v0.1.1/go.mod h1:5ObZkITbfhbsBOLzBkzmMk9QxXc0eNQpimau7zRL+Y8=
 github.com/gotd/neo v0.1.5 h1:oj0iQfMbGClP8xI59x7fE/uHoTJD7NZH9oV1WNuPukQ=
 github.com/gotd/neo v0.1.5/go.mod h1:9A2a4bn9zL6FADufBdt7tZt+WMhvZoc5gWXihOPoiBQ=
-github.com/gotd/td v0.167.3 h1:kodtjl7teCrEp7Gclc9ehg+cn9+G/syZddq4jNg43as=
-github.com/gotd/td v0.167.3/go.mod h1:Zui3odS0vkb9Q7t28yGf9NADijXCEaAUkJHinh3fudU=
+github.com/gotd/td v0.168.0 h1:nUwGAcSBD8ixEORtm8qL5mPn+lQI0vtB1bJ+V6hKuRE=
+github.com/gotd/td v0.168.0/go.mod h1:6TGwaNH/9R2aDgGSUVwLPq1Q7yzJ+eiynKA9JVhDV6I=
 github.com/hashicorp/golang-lru/v2 v2.0.7 h1:a+bsQ5rvGLjzHuww6tVxozPZFVghXaHOwFs4luLUK2k=
 github.com/hashicorp/golang-lru/v2 v2.0.7/go.mod h1:QeFd9opnmA6QUJc5vARoKUSoFhyfM2/ZepoAG6RGpeM=
 github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808 h1:ftnsTqIUH57XQEF+PnXX9++nlHCzdkuB5zbWyMMruZo=
