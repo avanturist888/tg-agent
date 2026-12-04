@@ -939,12 +939,212 @@ func CloseCard(ctx context.Context, s *config.Settings, draftID string, result *
 
 // ── автоотправка ─────────────────────────────────────────────────────────
 
-var sendingDue sync.Mutex
+var (
+	sendingDue sync.Mutex
+	inService  = tgc.InService // тесты подменяют
+	autoSend   = newAutoSendDispatcher()
+)
+
+type autoSendItem struct {
+	s      *config.Settings
+	load   func() (*config.Settings, error)
+	d      *outbox.Draft
+	by     string
+	budget time.Duration // 0 — без отдельного таймаута (ctx службы)
+}
+
+// autoSendDispatcher — асинхронная очередь автоотправки в службе: долгая
+// загрузка файлов в один чат не задерживает сообщения в другие чаты, а
+// сообщения в один и тот же чат по-прежнему уходят по порядку (FIFO).
+type autoSendDispatcher struct {
+	mu     sync.Mutex
+	queues map[string][]autoSendItem // ключ: DataDir + "\x00" + chat
+	queued map[string]struct{}       // ключ: DataDir + "\x00" + draftID
+	wg     sync.WaitGroup
+}
+
+func newAutoSendDispatcher() *autoSendDispatcher {
+	return &autoSendDispatcher{
+		queues: map[string][]autoSendItem{},
+		queued: map[string]struct{}{},
+	}
+}
+
+func autoSendChatKey(s *config.Settings, chat string) string {
+	return filepath.Clean(s.DataDir()) + "\x00" + chat
+}
+
+func autoSendDraftKey(s *config.Settings, draftID string) string {
+	return filepath.Clean(s.DataDir()) + "\x00" + draftID
+}
+
+// enqueue ставит черновик в очередь своего чата; вернёт false, если он уже в ней.
+func (p *autoSendDispatcher) enqueue(ctx context.Context, item autoSendItem) bool {
+	if item.load == nil {
+		snap := item.s
+		item.load = func() (*config.Settings, error) { return snap, nil }
+	}
+	if item.by == "" {
+		item.by = "auto_send"
+	}
+	chatKey := autoSendChatKey(item.s, item.d.Chat)
+	draftKey := autoSendDraftKey(item.s, item.d.ID)
+	p.mu.Lock()
+	if _, exists := p.queued[draftKey]; exists {
+		p.mu.Unlock()
+		return false
+	}
+	p.queued[draftKey] = struct{}{}
+	q, active := p.queues[chatKey]
+	p.queues[chatKey] = append(q, item)
+	if !active {
+		p.wg.Add(1)
+		go p.runChat(ctx, chatKey)
+	}
+	p.mu.Unlock()
+	return true
+}
+
+func (p *autoSendDispatcher) runChat(ctx context.Context, chatKey string) {
+	defer p.wg.Done()
+	for {
+		p.mu.Lock()
+		q := p.queues[chatKey]
+		if len(q) == 0 {
+			delete(p.queues, chatKey)
+			p.mu.Unlock()
+			return
+		}
+		item := q[0]
+		p.queues[chatKey] = q[1:]
+		p.mu.Unlock()
+
+		reloadFailed := false
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					_ = audit.Log(item.s.AuditPath(), "auto_send_panic", "draft_id", item.d.ID, "error", fmt.Sprint(r))
+				}
+				p.mu.Lock()
+				delete(p.queued, autoSendDraftKey(item.s, item.d.ID))
+				if reloadFailed {
+					// чтобы не нарушить FIFO в чате, сбрасываем хвост очереди этого чата:
+					// все оставшиеся approved-черновики дошлёт recoverApproved в порядке seq
+					for _, rest := range p.queues[chatKey] {
+						delete(p.queued, autoSendDraftKey(rest.s, rest.d.ID))
+					}
+					delete(p.queues, chatKey)
+				}
+				p.mu.Unlock()
+			}()
+			if ctx.Err() != nil {
+				return
+			}
+			// перечитываем настройки перед отправкой: пока очередь чата ждала
+			// загрузки файлов, владелец мог убрать чат из белого списка или
+			// снять право на отправку. Ошибка чтения — оставляем approved для досылки.
+			fresh, err := item.load()
+			if err != nil {
+				reloadFailed = true
+				_ = audit.Log(item.s.AuditPath(), "auto_send_reload_failed", "draft_id", item.d.ID, "error", err.Error())
+				return
+			}
+			dctx := ctx
+			var cancel context.CancelFunc
+			if item.budget > 0 {
+				dctx, cancel = context.WithTimeout(ctx, item.budget)
+				defer cancel()
+			}
+			deliverAutoSend(dctx, fresh, item.d, item.by, true)
+		}()
+		if reloadFailed {
+			return
+		}
+	}
+}
+
+func (p *autoSendDispatcher) isQueued(s *config.Settings, draftID string) bool {
+	p.mu.Lock()
+	_, ok := p.queued[autoSendDraftKey(s, draftID)]
+	p.mu.Unlock()
+	return ok
+}
+
+func (p *autoSendDispatcher) wait() { p.wg.Wait() }
+
+func deliverAutoSend(ctx context.Context, s *config.Settings, d *outbox.Draft, by string, asyncCard bool) {
+	summary := deliver(ctx, s, d.ID, by)
+	// карточку — после отправки, а в службе ещё и в стороне: подвисший
+	// Bot API не должен задерживать ни это сообщение, ни следующие.
+	// Короткоживущий send-due обновляет её сам — иначе не успеет до выхода.
+	update := func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		card(cctx, s, d.BotMessageID, d, summary)
+	}
+	if asyncCard {
+		go update()
+	} else {
+		update()
+	}
+}
+
+// enqueueInterruptedForChat — перед постановкой нового черновика автоотправки
+// в чат поставить в его же очередь более старые approved-черновики автоотправки
+// от прошлой службы, если уборка при старте ещё не успела до них дойти.
+// skip — id черновиков из текущей пачки ClaimDue, чтобы они не попали сюда
+// в секунду старта службы (у ApprovedAt точность до секунды).
+func enqueueInterruptedForChat(ctx context.Context, s *config.Settings, loader func() (*config.Settings, error), chat string, skip map[string]bool) {
+	drafts, err := outbox.New(s.DataDir()).List(outbox.Approved)
+	if err != nil {
+		return
+	}
+	for _, d := range drafts {
+		if skip[d.ID] || d.Chat != chat || d.ApprovedBy() != "auto_send" || d.SendError != nil || !approvedBefore(d, processStarted) {
+			continue
+		}
+		if autoSend.enqueue(ctx, autoSendItem{
+			s:      s,
+			load:   loader,
+			d:      d,
+			by:     "auto_send (дослано после перезапуска службы)",
+			budget: recoverBudget,
+		}) {
+			_ = audit.Log(s.AuditPath(), "recover_interrupted", "draft_id", d.ID, "chat", d.Chat, "why", "дослано после перезапуска службы")
+		}
+	}
+}
 
 // SendDue — отправить запланированные черновики, чьё время пришло. Захват
 // идёт под локом очереди, поэтому черновик уйдёт ровно один раз, сколько бы
-// процессов ни пытались.
+// процессов ни пытались. В службе отправка уходит в фоновые воркеры по чатам,
+// чтобы долгая загрузка в один чат не тормозила автоотправку в другие.
 func SendDue(ctx context.Context, s *config.Settings) {
+	sendDueWith(ctx, s, nil)
+}
+
+func sendDueWith(ctx context.Context, s *config.Settings, loader func() (*config.Settings, error)) {
+	if inService() {
+		due, err := outbox.New(s.DataDir()).ClaimDue(time.Now())
+		if err != nil {
+			_ = audit.Log(s.AuditPath(), "auto_send_claim_failed", "error", err.Error())
+			return
+		}
+		current := make(map[string]bool, len(due))
+		for _, d := range due {
+			current[d.ID] = true
+		}
+		checked := map[string]bool{}
+		for _, d := range due {
+			if !checked[d.Chat] {
+				checked[d.Chat] = true
+				enqueueInterruptedForChat(ctx, s, loader, d.Chat, current)
+			}
+			_ = audit.Log(s.AuditPath(), "approve", "draft_id", d.ID, "chat", d.Chat, "by", "auto_send")
+			autoSend.enqueue(ctx, autoSendItem{s: s, load: loader, d: d, by: "auto_send"})
+		}
+		return
+	}
 	sendingDue.Lock()
 	defer sendingDue.Unlock()
 	due, err := outbox.New(s.DataDir()).ClaimDue(time.Now())
@@ -954,20 +1154,7 @@ func SendDue(ctx context.Context, s *config.Settings) {
 	}
 	for _, d := range due {
 		_ = audit.Log(s.AuditPath(), "approve", "draft_id", d.ID, "chat", d.Chat, "by", "auto_send")
-		summary := deliver(ctx, s, d.ID, "auto_send")
-		// карточку — после отправки, а в службе ещё и в стороне: подвисший
-		// Bot API не должен задерживать ни это сообщение, ни следующие.
-		// Короткоживущий send-due обновляет её сам — иначе не успеет до выхода.
-		update := func() {
-			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-			defer cancel()
-			card(cctx, s, d.BotMessageID, d, summary)
-		}
-		if tgc.InService() {
-			go update()
-		} else {
-			update()
-		}
+		deliverAutoSend(ctx, s, d, "auto_send", false)
 	}
 }
 
@@ -975,6 +1162,7 @@ func SendDue(ctx context.Context, s *config.Settings) {
 // разбора кнопок: getUpdates при подвисшей сети стоит до таймаута, и
 // автоотправка из его цикла опаздывала на минуту.
 func RunAutoSend(ctx context.Context, loader func() (*config.Settings, error)) {
+	defer autoSend.wait()
 	var swept time.Time
 	for ctx.Err() == nil {
 		// черновик могут создать в любой момент — смотрим очередь дважды в секунду
@@ -984,7 +1172,7 @@ func RunAutoSend(ctx context.Context, loader func() (*config.Settings, error)) {
 			continue
 		}
 		if next, err := outbox.New(s.DataDir()).NextDue(); err == nil && next != nil && !time.Now().Before(*next) {
-			SendDue(ctx, s)
+			sendDueWith(ctx, s, loader)
 		}
 		maybeSweep(ctx, s, &swept) // карточки, недосланное, запросы без карточки
 	}
@@ -1055,7 +1243,9 @@ func Pump(ctx context.Context, s *config.Settings, until time.Time, stop func() 
 		if stop != nil && stop() {
 			return
 		}
-		SendDue(ctx, s)
+		if !inService() {
+			SendDue(ctx, s)
+		}
 		if why := stateWaiting(s); why != "" {
 			// перенос старых файлов ждёт: нажатия не забираем — Telegram
 			// хранит их, разберём, когда всё ляжет в базу
@@ -1068,9 +1258,11 @@ func Pump(ctx context.Context, s *config.Settings, until time.Time, stop func() 
 		waitLogged.Store(false)
 		window := int(time.Until(until).Seconds())
 		window = max(1, min(pollTimeout, window))
-		// ближайшая автоотправка — не ждём дольше неё
-		if next, err := outbox.New(s.DataDir()).NextDue(); err == nil && next != nil {
-			window = max(1, min(window, int(time.Until(*next).Seconds())+1))
+		// ближайшая автоотправка — не ждём дольше неё (в службе этим занимается RunAutoSend)
+		if !inService() {
+			if next, err := outbox.New(s.DataDir()).NextDue(); err == nil && next != nil {
+				window = max(1, min(window, int(time.Until(*next).Seconds())+1))
+			}
 		}
 		updates, err := bot.GetUpdates(ctx, s, offset, window)
 		if err != nil {
@@ -1231,13 +1423,23 @@ func WaitForDecision(ctx context.Context, s *config.Settings, draftID string, ti
 				"подтверждение не нужно. Если снова не выйдет, скажи владельцу."), nil
 	}
 	if d.Status == outbox.Approved {
+		hint := "Владелец нажал «Отправить», отправка идёт — проверь через tg_list_drafts чуть позже."
+		if d.ApprovedBy() == "auto_send" {
+			hint = "Автоотправка идёт — проверь через tg_list_drafts чуть позже."
+		}
 		return omap.New().Set("draft_id", draftID).Set("chat", s.Ref(d.Chat)).Set("status", "sending").
-			Set("hint", "Владелец нажал «Отправить», отправка идёт — проверь через tg_list_drafts чуть позже."), nil
+			Set("hint", hint), nil
 	}
 	if d.Status == outbox.Scheduled {
+		hint := "Черновик на автоотправке, время ещё не пришло. Отменить — tg_cancel_draft."
+		if d.SendAt != nil {
+			if at, err := time.Parse(time.RFC3339, *d.SendAt); err == nil && !time.Now().Before(at) {
+				hint = "Время автоотправки уже наступило, черновик ждёт очереди на отправку — проверь через tg_list_drafts чуть позже. Отменить — tg_cancel_draft."
+			}
+		}
 		return omap.New().Set("draft_id", draftID).Set("chat", s.Ref(d.Chat)).Set("status", "scheduled").
 			Set("send_at", d.SendAt).
-			Set("hint", "Черновик на автоотправке, время ещё не пришло. Отменить — tg_cancel_draft."), nil
+			Set("hint", hint), nil
 	}
 	status := "waiting"
 	if isFinal(d.Status) {
@@ -1321,6 +1523,9 @@ func recoverApproved(ctx context.Context, s *config.Settings, cutoff time.Time, 
 		if d.SendError != nil {
 			continue // уже сорвалось и об этом знают — не долбим повторно
 		}
+		if autoSend.isQueued(s, d.ID) {
+			continue // уже стоит в очереди автоотправки этого процесса
+		}
 		// одобренное уже этим процессом отправляет его же путь (автоотправка
 		// захватила черновик секундой раньше) — 12.11.2026 оно ушло дважды
 		if !approvedBefore(d, cutoff) {
@@ -1328,6 +1533,20 @@ func recoverApproved(ctx context.Context, s *config.Settings, cutoff time.Time, 
 		}
 		if ctx.Err() != nil {
 			return // служба останавливается: остальные — следующему проходу
+		}
+		if inService() && by == "auto_send" {
+			// в службе досылаем через ту же очередь чата, чтобы не
+			// обогнать и не пойти параллельно с другими черновиками того же чата
+			if autoSend.enqueue(ctx, autoSendItem{
+				s:      s,
+				load:   config.Load,
+				d:      d,
+				by:     by + " (" + why + ")",
+				budget: recoverBudget,
+			}) {
+				_ = audit.Log(s.AuditPath(), "recover_interrupted", "draft_id", d.ID, "chat", d.Chat, "why", why)
+			}
+			continue
 		}
 		_ = audit.Log(s.AuditPath(), "recover_interrupted", "draft_id", d.ID, "chat", d.Chat, "why", why)
 		// у каждого черновика свой срок: долгий сбой одного не съедает время
