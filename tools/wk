@@ -2,6 +2,6 @@
 set -euo pipefail
 wk_store=${WK_HOME:-${LOCALAPPDATA:?LOCALAPPDATA is required}/wk}
 command -v cygpath >/dev/null 2>&1 && wk_store=$(cygpath -u "$wk_store")
-wk_version=7c60782b27f5a303c27335c6e99b69f8b20718a3
+wk_version=37032536b391aba9bb95b464d8ce10daf87cd1f5
 [[ $(cat "$wk_store/core/$wk_version/VERSION") == "$wk_version" ]] || exit 125
 exec bash "$wk_store/core/$wk_version/bin/wk" "$@"
