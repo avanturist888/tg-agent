@@ -301,7 +301,17 @@ func relinkScheduled(s *config.Settings, peerID int64, pairs [][2]int64) {
 		return
 	}
 	for _, r := range relinked {
-		_ = audit.Log(s.AuditPath(), "scheduled_relinked", "draft_id", r.ID, "peer_id", peerID, "queue_id", r.Queue, "message_id", r.Real)
+		fields := []any{"draft_id", r.ID, "peer_id", peerID}
+		if r.Queue != 0 {
+			fields = append(fields, "queue_id", r.Queue, "message_id", r.Real)
+		}
+		if len(r.FilePairs) > 0 {
+			fields = append(fields, "file_pairs", r.FilePairs)
+		}
+		if r.StillScheduled {
+			fields = append(fields, "still_scheduled", true)
+		}
+		_ = audit.Log(s.AuditPath(), "scheduled_relinked", fields...)
 	}
 	relinkUnsaved(s, relinked)
 }
@@ -386,10 +396,34 @@ func relinkUnsaved(s *config.Settings, relinked []outbox.Relink) {
 			continue
 		}
 		var v unsavedMark
-		if json.Unmarshal(raw, &v) != nil || v.MessageID != r.Queue {
+		if json.Unmarshal(raw, &v) != nil {
 			continue
 		}
-		if err := writeUnsaved(s, r.ID, r.Real, v.At, outbox.SentMeta{PeerID: v.PeerID, Scheduled: false}); err != nil {
+		changed := false
+		if r.Queue != 0 && v.MessageID == r.Queue {
+			v.MessageID = r.Real
+			changed = true
+		}
+		if len(r.FilePairs) > 0 && len(v.FileMessageIDs) > 0 {
+			byQueue := make(map[int64]int64, len(r.FilePairs))
+			for _, p := range r.FilePairs {
+				byQueue[p[0]] = p[1]
+			}
+			for i, fid := range v.FileMessageIDs {
+				if real, ok := byQueue[fid]; ok {
+					v.FileMessageIDs[i] = real
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			continue
+		}
+		if err := writeUnsaved(s, r.ID, v.MessageID, v.At, outbox.SentMeta{
+			PeerID:         v.PeerID,
+			Scheduled:      r.StillScheduled,
+			FileMessageIDs: v.FileMessageIDs,
+		}); err != nil {
 			_ = audit.Log(s.AuditPath(), "scheduled_relink_failed", "what", "sent-unsaved", "draft_id", r.ID, "error", err.Error())
 		}
 	}

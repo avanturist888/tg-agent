@@ -138,9 +138,62 @@ func TestDeleteDraftJSONRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(plainRaw, &pm); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"delete_of", "delete_old", "delete_peer", "peer_id", "scheduled", "repaired"} {
+	for _, k := range []string{"delete_of", "delete_old", "delete_peer", "peer_id", "scheduled", "scheduled_queue_ids", "file_message_ids", "repaired"} {
 		if _, ok := pm[k]; ok {
 			t.Fatalf("unexpected %s in plain draft: %s", k, string(plainRaw))
 		}
+	}
+}
+
+func TestFileMessageIDsAndSplitRelinkScheduled(t *testing.T) {
+	o := New(t.TempDir())
+	d, err := o.Create(CreateOpts{Chat: "saved", Text: "отчёт", TTLMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := o.MarkSent(d.ID, 100, time.Now().UTC().Format(time.RFC3339), SentMeta{
+		PeerID:         1,
+		Scheduled:      true,
+		FileMessageIDs: []int64{101, 101, 0, -5, 102},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sent.FileMessageIDs) != 2 || sent.FileMessageIDs[0] != 101 || sent.FileMessageIDs[1] != 102 {
+		t.Fatalf("unexpected FileMessageIDs: %+v", sent.FileMessageIDs)
+	}
+	if !sent.HasMessageID(100) || !sent.HasMessageID(101) || !sent.HasMessageID(102) || sent.HasMessageID(103) || sent.HasMessageID(0) {
+		t.Fatalf("HasMessageID mismatch: %+v", sent)
+	}
+
+	// Частичная перепривязка: сначала ушёл текст (100 → 5000), файлы (101, 102) ещё в очереди.
+	rel1, err := o.RelinkScheduled(1, [][2]int64{{100, 5000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rel1) != 1 || rel1[0].Queue != 100 || rel1[0].Real != 5000 || !rel1[0].StillScheduled {
+		t.Fatalf("rel1: %+v", rel1)
+	}
+	got1, err := o.Get(d.ID)
+	if err != nil || !got1.Scheduled || *got1.MessageID != 5000 || len(got1.ScheduledQueueIDs) != 2 {
+		t.Fatalf("after rel1: got=%+v err=%v", got1, err)
+	}
+
+	// Вторая волна: ушли оба файла (101 → 5001, 102 → 5002).
+	rel2, err := o.RelinkScheduled(1, [][2]int64{{101, 5001}, {102, 5002}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rel2) != 1 || rel2[0].StillScheduled || len(rel2[0].FilePairs) != 2 {
+		t.Fatalf("rel2: %+v", rel2)
+	}
+	got2, err := o.Get(d.ID)
+	if err != nil || got2.Scheduled || *got2.MessageID != 5000 ||
+		len(got2.FileMessageIDs) != 2 || got2.FileMessageIDs[0] != 5001 || got2.FileMessageIDs[1] != 5002 ||
+		len(got2.ScheduledQueueIDs) != 0 {
+		t.Fatalf("after rel2: got=%+v err=%v", got2, err)
+	}
+	if !got2.HasMessageID(5000) || !got2.HasMessageID(5001) || !got2.HasMessageID(5002) || got2.HasMessageID(101) {
+		t.Fatalf("HasMessageID after rel2: %+v", got2)
 	}
 }

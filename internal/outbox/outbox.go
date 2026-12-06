@@ -93,24 +93,25 @@ const KindVideo = "video"
 
 // Draft — черновик сообщения.
 type Draft struct {
-	ID           string
-	Chat         string
-	Text         string
-	ReplyTo      *int64
-	CreatedAt    string
-	ExpiresAt    string
-	Status       string
-	Origin       string
-	ApprovedAt   *string
-	SentAt       *string
-	MessageID    *int64
-	BotMessageID *int64
-	Fmt          string
-	Files        []FileSnap
-	SendError    *string
-	Note         string
-	History      []json.RawMessage
-	SendAt       *string // только у scheduled
+	ID             string
+	Chat           string
+	Text           string
+	ReplyTo        *int64
+	CreatedAt      string
+	ExpiresAt      string
+	Status         string
+	Origin         string
+	ApprovedAt     *string
+	SentAt         *string
+	MessageID      *int64
+	FileMessageIDs []int64
+	BotMessageID   *int64
+	Fmt            string
+	Files          []FileSnap
+	SendError      *string
+	Note           string
+	History        []json.RawMessage
+	SendAt         *string // только у scheduled
 	// Topic — тема форума, куда уйдёт сообщение (0 — не форум), TopicTitle — её название
 	Topic      int
 	TopicTitle string
@@ -127,8 +128,10 @@ type Draft struct {
 	// PeerID — стабильный marked peer ID чата, в который сообщение реально ушло (Telegram).
 	PeerID int64
 	// Scheduled — сообщение ушло в очередь отложенных Telegram (Избранное, schedule_date):
-	// в MessageID лежит id очереди, пока RelinkScheduled не заменит его на реальный.
+	// в MessageID (и FileMessageIDs) лежат id очереди, пока RelinkScheduled не заменит их на реальные.
 	Scheduled bool
+	// ScheduledQueueIDs — ещё не перепривязанные id очереди отложенных (если в черновике >1 сообщения).
+	ScheduledQueueIDs []int64
 	// Repaired — MessageID восстановлен эвристически по истории (repair.go), а не получен от Telegram.
 	Repaired bool
 	// Poll — черновик опроса (текста и файлов тогда нет)
@@ -154,9 +157,10 @@ type Draft struct {
 var known = map[string]bool{
 	"id": true, "chat": true, "text": true, "reply_to": true, "created_at": true, "expires_at": true,
 	"status": true, "origin": true, "approved_at": true, "sent_at": true, "message_id": true,
-	"bot_message_id": true, "fmt": true, "files": true, "send_error": true, "note": true,
+	"file_message_ids": true, "bot_message_id": true, "fmt": true, "files": true, "send_error": true, "note": true,
 	"history": true, "send_at": true, "topic": true, "topic_title": true, "edit_of": true, "edit_old": true,
-	"delete_of": true, "delete_old": true, "delete_peer": true, "peer_id": true, "scheduled": true, "repaired": true,
+	"delete_of": true, "delete_old": true, "delete_peer": true, "peer_id": true, "scheduled": true,
+	"scheduled_queue_ids": true, "repaired": true,
 	"poll": true, "vote": true, "bot": true, "sticker": true, "card_due": true, "card_due_at": true,
 }
 
@@ -178,6 +182,9 @@ func (d *Draft) MarshalJSON() ([]byte, error) {
 		Set("origin", d.Origin).Set("approved_at", d.ApprovedAt).Set("sent_at", d.SentAt).
 		Set("message_id", d.MessageID).Set("bot_message_id", d.BotMessageID).Set("fmt", d.Fmt).
 		Set("files", files).Set("send_error", d.SendError).Set("note", d.Note).Set("history", history)
+	if len(d.FileMessageIDs) > 0 {
+		m.Set("file_message_ids", d.FileMessageIDs)
+	}
 	if d.SendAt != nil {
 		m.Set("send_at", d.SendAt)
 	}
@@ -198,6 +205,9 @@ func (d *Draft) MarshalJSON() ([]byte, error) {
 	}
 	if d.Scheduled {
 		m.Set("scheduled", true)
+	}
+	if len(d.ScheduledQueueIDs) > 0 {
+		m.Set("scheduled_queue_ids", d.ScheduledQueueIDs)
 	}
 	if d.Repaired {
 		m.Set("repaired", true)
@@ -227,40 +237,42 @@ func (d *Draft) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	var aux struct {
-		ID           string            `json:"id"`
-		Chat         string            `json:"chat"`
-		Text         string            `json:"text"`
-		ReplyTo      *int64            `json:"reply_to"`
-		CreatedAt    string            `json:"created_at"`
-		ExpiresAt    string            `json:"expires_at"`
-		Status       string            `json:"status"`
-		Origin       string            `json:"origin"`
-		ApprovedAt   *string           `json:"approved_at"`
-		SentAt       *string           `json:"sent_at"`
-		MessageID    *int64            `json:"message_id"`
-		BotMessageID *int64            `json:"bot_message_id"`
-		Fmt          string            `json:"fmt"`
-		Files        []FileSnap        `json:"files"`
-		SendError    *string           `json:"send_error"`
-		Note         string            `json:"note"`
-		History      []json.RawMessage `json:"history"`
-		SendAt       *string           `json:"send_at"`
-		Topic        int               `json:"topic"`
-		TopicTitle   string            `json:"topic_title"`
-		EditOf       int64             `json:"edit_of"`
-		EditOld      string            `json:"edit_old"`
-		DeleteOf     int64             `json:"delete_of,omitempty"`
-		DeleteOld    string            `json:"delete_old,omitempty"`
-		DeletePeer   int64             `json:"delete_peer,omitempty"`
-		PeerID       int64             `json:"peer_id,omitempty"`
-		Scheduled    bool              `json:"scheduled,omitempty"`
-		Repaired     bool              `json:"repaired,omitempty"`
-		Poll         *PollSpec         `json:"poll"`
-		Vote         *VoteSpec         `json:"vote"`
-		Bot          *BotSpec          `json:"bot"`
-		Sticker      string            `json:"sticker"`
-		CardDue      bool              `json:"card_due"`
-		CardDueAt    string            `json:"card_due_at"`
+		ID                string            `json:"id"`
+		Chat              string            `json:"chat"`
+		Text              string            `json:"text"`
+		ReplyTo           *int64            `json:"reply_to"`
+		CreatedAt         string            `json:"created_at"`
+		ExpiresAt         string            `json:"expires_at"`
+		Status            string            `json:"status"`
+		Origin            string            `json:"origin"`
+		ApprovedAt        *string           `json:"approved_at"`
+		SentAt            *string           `json:"sent_at"`
+		MessageID         *int64            `json:"message_id"`
+		FileMessageIDs    []int64           `json:"file_message_ids,omitempty"`
+		BotMessageID      *int64            `json:"bot_message_id"`
+		Fmt               string            `json:"fmt"`
+		Files             []FileSnap        `json:"files"`
+		SendError         *string           `json:"send_error"`
+		Note              string            `json:"note"`
+		History           []json.RawMessage `json:"history"`
+		SendAt            *string           `json:"send_at"`
+		Topic             int               `json:"topic"`
+		TopicTitle        string            `json:"topic_title"`
+		EditOf            int64             `json:"edit_of"`
+		EditOld           string            `json:"edit_old"`
+		DeleteOf          int64             `json:"delete_of,omitempty"`
+		DeleteOld         string            `json:"delete_old,omitempty"`
+		DeletePeer        int64             `json:"delete_peer,omitempty"`
+		PeerID            int64             `json:"peer_id,omitempty"`
+		Scheduled         bool              `json:"scheduled,omitempty"`
+		ScheduledQueueIDs []int64           `json:"scheduled_queue_ids,omitempty"`
+		Repaired          bool              `json:"repaired,omitempty"`
+		Poll              *PollSpec         `json:"poll"`
+		Vote              *VoteSpec         `json:"vote"`
+		Bot               *BotSpec          `json:"bot"`
+		Sticker           string            `json:"sticker"`
+		CardDue           bool              `json:"card_due"`
+		CardDueAt         string            `json:"card_due_at"`
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
@@ -268,11 +280,11 @@ func (d *Draft) UnmarshalJSON(data []byte) error {
 	*d = Draft{
 		ID: aux.ID, Chat: aux.Chat, Text: aux.Text, ReplyTo: aux.ReplyTo, CreatedAt: aux.CreatedAt,
 		ExpiresAt: aux.ExpiresAt, Status: aux.Status, Origin: aux.Origin, ApprovedAt: aux.ApprovedAt,
-		SentAt: aux.SentAt, MessageID: aux.MessageID, BotMessageID: aux.BotMessageID, Fmt: aux.Fmt,
+		SentAt: aux.SentAt, MessageID: aux.MessageID, FileMessageIDs: aux.FileMessageIDs, BotMessageID: aux.BotMessageID, Fmt: aux.Fmt,
 		Files: aux.Files, SendError: aux.SendError, Note: aux.Note, History: aux.History, SendAt: aux.SendAt,
 		Topic: aux.Topic, TopicTitle: aux.TopicTitle, EditOf: aux.EditOf, EditOld: aux.EditOld,
 		DeleteOf: aux.DeleteOf, DeleteOld: aux.DeleteOld, DeletePeer: aux.DeletePeer, PeerID: aux.PeerID,
-		Scheduled: aux.Scheduled, Repaired: aux.Repaired, Poll: aux.Poll, Vote: aux.Vote,
+		Scheduled: aux.Scheduled, ScheduledQueueIDs: aux.ScheduledQueueIDs, Repaired: aux.Repaired, Poll: aux.Poll, Vote: aux.Vote,
 		Bot: aux.Bot, Sticker: aux.Sticker, CardDue: aux.CardDue, CardDueAt: aux.CardDueAt,
 	}
 	if d.Status == "" {
@@ -510,11 +522,42 @@ func (d *Draft) dueCard(now time.Time) {
 	}
 }
 
-// SentMeta — дополнительные сведения об отправке (стабильный peer и флаг
-// отложенной доставки в Избранное), сохраняются вместе с MarkSent.
+// HasMessageID — относится ли msgID к отправленным сообщениям этого черновика
+// (основное MessageID или одно из вложений FileMessageIDs).
+func (d *Draft) HasMessageID(msgID int64) bool {
+	if msgID <= 0 {
+		return false
+	}
+	if d.MessageID != nil && *d.MessageID == msgID {
+		return true
+	}
+	for _, id := range d.FileMessageIDs {
+		if id == msgID {
+			return true
+		}
+	}
+	return false
+}
+
+func dedupPositiveIDs(ids []int64) []int64 {
+	var out []int64
+	seen := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+// SentMeta — дополнительные сведения об отправке (стабильный peer, флаг
+// отложенной доставки в Избранное и id сообщений вложений), сохраняются вместе с MarkSent.
 type SentMeta struct {
-	PeerID    int64
-	Scheduled bool
+	PeerID         int64
+	Scheduled      bool
+	FileMessageIDs []int64
 }
 
 func (o *Outbox) MarkSent(id string, messageID int64, at string, meta ...SentMeta) (*Draft, error) {
@@ -522,15 +565,28 @@ func (o *Outbox) MarkSent(id string, messageID int64, at string, meta ...SentMet
 	if len(meta) > 0 {
 		sm = meta[0]
 	}
+	fileIDs := dedupPositiveIDs(sm.FileMessageIDs)
 	return o.Update(id, func(d *Draft) error {
 		d.Status = Sent
 		d.SendError = nil
 		d.SentAt = &at
 		d.MessageID = &messageID
+		d.FileMessageIDs = fileIDs
 		if sm.PeerID != 0 {
 			d.PeerID = sm.PeerID
 		}
 		d.Scheduled = sm.Scheduled
+		d.ScheduledQueueIDs = nil
+		if sm.Scheduled {
+			all := make([]int64, 0, 1+len(fileIDs))
+			if messageID > 0 {
+				all = append(all, messageID)
+			}
+			all = append(all, fileIDs...)
+			if distinct := dedupPositiveIDs(all); len(distinct) > 1 {
+				d.ScheduledQueueIDs = distinct
+			}
+		}
 		d.CardDue, d.CardDueAt = false, ""
 		d.dueCard(time.Now())
 		d.AddHistory("event", "sent", "at", at, "message_id", messageID)
@@ -554,13 +610,28 @@ func (o *Outbox) SetRepairedMessageID(id string, messageID int64, heuristic bool
 // Relink — черновик, у которого id из очереди отложенных заменён на
 // реальный id доставленного сообщения.
 type Relink struct {
-	ID          string
-	Queue, Real int64
+	ID             string
+	Queue, Real    int64
+	FilePairs      [][2]int64
+	StillScheduled bool
+}
+
+func pendingQueueIDs(d *Draft) []int64 {
+	if len(d.ScheduledQueueIDs) > 0 {
+		return d.ScheduledQueueIDs
+	}
+	all := make([]int64, 0, 1+len(d.FileMessageIDs))
+	if d.MessageID != nil && *d.MessageID > 0 {
+		all = append(all, *d.MessageID)
+	}
+	all = append(all, d.FileMessageIDs...)
+	return dedupPositiveIDs(all)
 }
 
 // RelinkScheduled — отложенная отправка ушла (updateDeleteScheduledMessages):
 // peerID чата и пары «id очереди → реальный id». Черновикам sent с Scheduled == true,
-// совпавшим PeerID и id очереди в MessageID ставит реальный и сбрасывает Scheduled.
+// совпавшим PeerID и id очереди в MessageID / FileMessageIDs ставит реальные id и
+// сбрасывает Scheduled, когда перепривязаны все id черновика.
 // Обычные (не отложенные) черновики и черновики других чатов не трогаются.
 func (o *Outbox) RelinkScheduled(peerID int64, pairs [][2]int64) ([]Relink, error) {
 	if peerID == 0 {
@@ -582,19 +653,69 @@ func (o *Outbox) RelinkScheduled(peerID int64, pairs [][2]int64) ([]Relink, erro
 		if !d.Scheduled || d.PeerID != peerID || d.MessageID == nil {
 			continue
 		}
-		queue := *d.MessageID
-		real, ok := byQueue[queue]
-		if !ok {
+		anyMatch := false
+		for _, qid := range pendingQueueIDs(d) {
+			if _, ok := byQueue[qid]; ok {
+				anyMatch = true
+				break
+			}
+		}
+		if !anyMatch {
 			continue
 		}
+		var rel Relink
 		var changed bool
 		if _, err := o.Update(d.ID, func(d *Draft) error {
-			if !d.Scheduled || d.PeerID != peerID || d.MessageID == nil || *d.MessageID != queue {
-				return nil // уже перепривязан или id сменился, пока шли — не трогаем
+			if !d.Scheduled || d.PeerID != peerID || d.MessageID == nil {
+				return nil // уже перепривязан или сменился, пока шли — не трогаем
 			}
-			d.MessageID = &real
-			d.Scheduled = false
-			d.AddHistory("event", "scheduled_sent", "at", audit.Now(), "queue_id", queue, "message_id", real)
+			pendList := pendingQueueIDs(d)
+			pending := make(map[int64]bool, len(pendList))
+			for _, qid := range pendList {
+				pending[qid] = true
+			}
+			var mainQueue, mainReal int64
+			if pending[*d.MessageID] {
+				if real, ok := byQueue[*d.MessageID]; ok {
+					mainQueue, mainReal = *d.MessageID, real
+					d.MessageID = &real
+					delete(pending, mainQueue)
+				}
+			}
+			var filePairs [][2]int64
+			for i, fid := range d.FileMessageIDs {
+				if fid == mainQueue && mainReal != 0 {
+					d.FileMessageIDs[i] = mainReal
+					filePairs = append(filePairs, [2]int64{fid, mainReal})
+					continue
+				}
+				if pending[fid] {
+					if real, ok := byQueue[fid]; ok {
+						d.FileMessageIDs[i] = real
+						filePairs = append(filePairs, [2]int64{fid, real})
+						delete(pending, fid)
+					}
+				}
+			}
+			if mainReal == 0 && len(filePairs) == 0 {
+				return nil
+			}
+			var remaining []int64
+			for _, qid := range pendList {
+				if pending[qid] {
+					remaining = append(remaining, qid)
+				}
+			}
+			d.ScheduledQueueIDs = remaining
+			if len(remaining) == 0 {
+				d.Scheduled = false
+			}
+			if mainReal != 0 {
+				d.AddHistory("event", "scheduled_sent", "at", audit.Now(), "queue_id", mainQueue, "message_id", mainReal)
+			} else if len(filePairs) > 0 {
+				d.AddHistory("event", "scheduled_sent", "at", audit.Now(), "queue_id", filePairs[0][0], "message_id", filePairs[0][1])
+			}
+			rel = Relink{ID: d.ID, Queue: mainQueue, Real: mainReal, FilePairs: filePairs, StillScheduled: d.Scheduled}
 			changed = true
 			return nil
 		}); err != nil {
@@ -605,7 +726,7 @@ func (o *Outbox) RelinkScheduled(peerID int64, pairs [][2]int64) ([]Relink, erro
 			return out, err
 		}
 		if changed {
-			out = append(out, Relink{ID: d.ID, Queue: queue, Real: real})
+			out = append(out, rel)
 		}
 	}
 	return out, nil

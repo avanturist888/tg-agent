@@ -713,7 +713,10 @@ func maxNearestSent(s *config.Settings, alias string, id int64) int64 {
 		if d.Chat != alias || d.MessageID == nil {
 			continue
 		}
-		for _, cand := range []int64{*d.MessageID, d.EditOf} {
+		cands := make([]int64, 0, 2+len(d.FileMessageIDs))
+		cands = append(cands, *d.MessageID, d.EditOf)
+		cands = append(cands, d.FileMessageIDs...)
+		for _, cand := range cands {
 			if dist := abs64(cand - id); cand != 0 && dist < bestD {
 				best, bestD = cand, dist
 			}

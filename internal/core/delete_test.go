@@ -756,3 +756,142 @@ func TestDeleteWriteOnlyChatHidesOldTextFromAgent(t *testing.T) {
 		t.Fatalf("в карточке владельца нет цитаты:\n%s", cardMD)
 	}
 }
+
+func TestDeleteFileMessageIDs(t *testing.T) {
+	s := deleteEnv(t)
+	s.SendPolicy = "human_approval"
+	box := outbox.New(s.DataDir())
+	rule := s.Chats["test"]
+
+	// 1. Текст + 2 файла через finishDelivery: сохраняются и message_id, и file_message_ids.
+	d, err := box.Create(outbox.CreateOpts{Chat: "test", Text: "отчёт с PDF", TTLMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := omap.New().
+		Set("message_id", 2017582).
+		Set("file_message_ids", []int{2017584, 2017585}).
+		Set("peer_id", int64(-1000000000077))
+	if _, err := finishDelivery(s, rule, d, d.ID, "test", res); err != nil {
+		t.Fatalf("finishDelivery: %v", err)
+	}
+
+	prev := fetchDeleteOld
+	t.Cleanup(func() { fetchDeleteOld = prev })
+	fetchDeleteOld = func(_ context.Context, _ *config.Settings, _ config.ChatRule, msgID, _ int64) (string, int64, error) {
+		if msgID == 2017582 {
+			return "отчёт с PDF", -1000000000077, nil
+		}
+		return "[документ]", -1000000000077, nil
+	}
+
+	for _, mid := range []int64{2017582, 2017584, 2017585} {
+		out, err := DeleteMessage(context.Background(), s, "test", mid, "", "убрать")
+		if err != nil {
+			t.Fatalf("DeleteMessage(%d): %v", mid, err)
+		}
+		if delOf, _ := out.Get("delete_of"); delOf != mid {
+			t.Fatalf("DeleteMessage(%d): delete_of=%v", mid, delOf)
+		}
+	}
+
+	// Соседний чужой id (не из черновика) по-прежнему отклоняется.
+	var dn *Denied
+	if _, err := DeleteMessage(context.Background(), s, "test", 2017583, "", "чужое"); !errors.As(err, &dn) || !strings.Contains(err.Error(), "не через tg-agent") {
+		t.Fatalf("чужой id 2017583 должен отклоняться: %v", err)
+	}
+
+	// WaitForDecision и ListDrafts возвращают file_message_ids.
+	waitOut, err := WaitForDecision(context.Background(), s, d.ID, time.Second)
+	if err != nil {
+		t.Fatalf("WaitForDecision: %v", err)
+	}
+	if fids, ok := waitOut.Get("file_message_ids"); !ok || len(fids.([]int64)) != 2 {
+		t.Fatalf("WaitForDecision не вернул file_message_ids: %v", waitOut)
+	}
+
+	// 2. Несколько файлов без текста (message_id = ids[0], file_message_ids = [ids[0], ids[1]]).
+	dFiles, err := box.Create(outbox.CreateOpts{Chat: "test", TTLMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resFiles := omap.New().
+		Set("message_id", 3001).
+		Set("file_message_ids", []int{3001, 3002}).
+		Set("peer_id", int64(-1000000000077))
+	if _, err := finishDelivery(s, rule, dFiles, dFiles.ID, "test", resFiles); err != nil {
+		t.Fatalf("finishDelivery files-only: %v", err)
+	}
+	for _, mid := range []int64{3001, 3002} {
+		if got, err := ownSentTarget(s, "test", mid, 0); err != nil || got.ID != dFiles.ID {
+			t.Fatalf("ownSentTarget(%d): got=%v err=%v", mid, got, err)
+		}
+	}
+	if _, err := ownSentTarget(s, "test", 3003, 0); !errors.As(err, &dn) {
+		t.Fatalf("ownSentTarget(3003): ждали Denied, получили %v", err)
+	}
+
+	// 3. Восстановление из sent-unsaved сохраняет FileMessageIDs.
+	dUnsaved, err := box.Create(outbox.CreateOpts{Chat: "test", Text: "с файлом", TTLMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUnsaved(s, dUnsaved.ID, 4001, time.Now().UTC().Format(time.RFC3339), outbox.SentMeta{
+		PeerID:         -1000000000077,
+		FileMessageIDs: []int64{4002},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	finishUnsaved(context.Background(), s)
+	if got, err := ownSentTarget(s, "test", 4002, 0); err != nil || got.ID != dUnsaved.ID {
+		t.Fatalf("после finishUnsaved ownSentTarget(4002): got=%v err=%v", got, err)
+	}
+}
+
+func TestDeleteScheduledFileMessageIDsSplitRelink(t *testing.T) {
+	s := deleteEnv(t)
+	s.Chats["saved"] = config.ChatRule{Alias: "saved", Peer: "me", Read: true, Send: true}
+	s.ChatOrder = append(s.ChatOrder, "saved")
+	box := outbox.New(s.DataDir())
+
+	d, err := box.Create(outbox.CreateOpts{Chat: "saved", Text: "напоминание с файлом", TTLMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := box.MarkSent(d.ID, 94, time.Now().UTC().Format(time.RFC3339), outbox.SentMeta{
+		PeerID:         1,
+		Scheduled:      true,
+		FileMessageIDs: []int64{95},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUnsaved(s, d.ID, 94, time.Now().UTC().Format(time.RFC3339), outbox.SentMeta{
+		PeerID:         1,
+		Scheduled:      true,
+		FileMessageIDs: []int64{95},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// До перепривязки оба id отклоняются как отложенные.
+	var dn *Denied
+	for _, qid := range []int64{94, 95} {
+		if _, err := ownSentTarget(s, "saved", qid, 0); !errors.As(err, &dn) || !strings.Contains(err.Error(), "отложенных") {
+			t.Fatalf("ownSentTarget(%d) до перепривязки: %v", qid, err)
+		}
+	}
+
+	// Волна 1: перепривязан только текст (94 → 3614944); файл 95 ещё в очереди → Scheduled остаётся true.
+	relinkScheduled(s, 1, [][2]int64{{94, 3614944}})
+	if _, err := ownSentTarget(s, "saved", 3614944, 0); !errors.As(err, &dn) || !strings.Contains(err.Error(), "отложенных") {
+		t.Fatalf("после частичной перепривязки должно оставаться Scheduled=true: %v", err)
+	}
+
+	// Волна 2: перепривязан файл (95 → 3614945) → оба реальных id принимаются.
+	relinkScheduled(s, 1, [][2]int64{{95, 3614945}})
+	for _, rid := range []int64{3614944, 3614945} {
+		if got, err := ownSentTarget(s, "saved", rid, 0); err != nil || got.ID != d.ID || got.Scheduled {
+			t.Fatalf("после полной перепривязки ownSentTarget(%d): got=%+v err=%v", rid, got, err)
+		}
+	}
+}

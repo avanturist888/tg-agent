@@ -1462,6 +1462,9 @@ func WaitForDecision(ctx context.Context, s *config.Settings, draftID string, ti
 	}
 	out := omap.New().Set("draft_id", draftID).Set("chat", s.Ref(d.Chat)).Set("status", status).
 		Set("message_id", d.MessageID).Set("hint", hint)
+	if len(d.FileMessageIDs) > 0 {
+		out.Set("file_message_ids", d.FileMessageIDs)
+	}
 	if d.Bot != nil {
 		if r := botOpResult(s, draftID); r != nil {
 			out.Set("botfather", r)

@@ -31,7 +31,7 @@ func editTarget(s *config.Settings, alias string, msgID int64) (*outbox.Draft, e
 	}
 	var found *outbox.Draft
 	for _, d := range drafts {
-		if d.Chat != alias || d.EditOf != 0 || d.DeleteOf != 0 || d.Vote != nil || d.Bot != nil || d.MessageID == nil || *d.MessageID != msgID {
+		if d.Chat != alias || d.EditOf != 0 || d.DeleteOf != 0 || d.Vote != nil || d.Bot != nil || !d.HasMessageID(msgID) {
 			continue
 		}
 		found = d

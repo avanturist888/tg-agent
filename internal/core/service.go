@@ -1406,10 +1406,11 @@ func unsavedPath(s *config.Settings, draftID string) string {
 }
 
 type unsavedMark struct {
-	MessageID int64  `json:"message_id"`
-	At        string `json:"at"`
-	PeerID    int64  `json:"peer_id,omitempty"`
-	Scheduled bool   `json:"scheduled,omitempty"`
+	MessageID      int64   `json:"message_id"`
+	FileMessageIDs []int64 `json:"file_message_ids,omitempty"`
+	At             string  `json:"at"`
+	PeerID         int64   `json:"peer_id,omitempty"`
+	Scheduled      bool    `json:"scheduled,omitempty"`
 }
 
 // markSentDurably — MarkSent с несколькими быстрыми повторами; не легло —
@@ -1449,7 +1450,13 @@ func writeUnsaved(s *config.Settings, draftID string, msgID int64, at string, me
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	raw, _ := json.Marshal(unsavedMark{MessageID: msgID, At: at, PeerID: sm.PeerID, Scheduled: sm.Scheduled})
+	raw, _ := json.Marshal(unsavedMark{
+		MessageID:      msgID,
+		FileMessageIDs: sm.FileMessageIDs,
+		At:             at,
+		PeerID:         sm.PeerID,
+		Scheduled:      sm.Scheduled,
+	})
 	return fsx.WriteFile(p, raw, 0o600)
 }
 
@@ -1499,7 +1506,11 @@ func finishUnsaved(ctx context.Context, s *config.Settings) {
 		// могло успеть протухнуть (TTL идёт и у approved) — оно всё равно
 		// отправлено. Файл снимается, только когда отметка с message_id легла
 		if d.Status != outbox.Sent || d.MessageID == nil {
-			done, err := box.MarkSent(id, v.MessageID, v.At, outbox.SentMeta{PeerID: v.PeerID, Scheduled: v.Scheduled})
+			done, err := box.MarkSent(id, v.MessageID, v.At, outbox.SentMeta{
+				PeerID:         v.PeerID,
+				Scheduled:      v.Scheduled,
+				FileMessageIDs: v.FileMessageIDs,
+			})
 			if err != nil {
 				continue
 			}
@@ -1520,9 +1531,15 @@ func finishDelivery(s *config.Settings, rule config.ChatRule, d *outbox.Draft, d
 	msgID := toInt64(mid)
 	pid, _ := result.Get("peer_id")
 	sched, _ := result.Get("scheduled")
+	fids, _ := result.Get("file_message_ids")
+	fileIDs := toInt64Slice(fids)
 	// сообщение уже ушло — ошибку записи статуса не выдаём за провал
 	// отправки, но и отправить его снова не даём
-	markSentDurably(s, box, draftID, msgID, outbox.SentMeta{PeerID: toInt64(pid), Scheduled: sched == true})
+	markSentDurably(s, box, draftID, msgID, outbox.SentMeta{
+		PeerID:         toInt64(pid),
+		Scheduled:      sched == true,
+		FileMessageIDs: fileIDs,
+	})
 	attach.Drop(s, draftID)
 	names := make([]string, len(d.Files))
 	for i, f := range d.Files {
@@ -1530,8 +1547,12 @@ func finishDelivery(s *config.Settings, rule config.ChatRule, d *outbox.Draft, d
 	}
 	format, _ := result.Get("format")
 	reason, _ := result.Get("fallback_reason")
-	logEvent(s, "send", "draft_id", draftID, "chat", rule.Alias, "message_id", msgID,
-		"format", format, "fallback_reason", reason, "approved_by", by, "text", d.Text, "files", names)
+	logFields := []any{"draft_id", draftID, "chat", rule.Alias, "message_id", msgID,
+		"format", format, "fallback_reason", reason, "approved_by", by, "text", d.Text, "files", names}
+	if len(fileIDs) > 0 {
+		logFields = append(logFields, "file_message_ids", fileIDs)
+	}
+	logEvent(s, "send", logFields...)
 	return omap.New().Set("draft_id", draftID).Set("chat", s.Ref(rule.Alias)).Set("sent", true).Merge(result), nil
 }
 
@@ -1545,6 +1566,36 @@ func toInt64(v any) int64 {
 		return int64(n)
 	}
 	return 0
+}
+
+func toInt64Slice(v any) []int64 {
+	switch s := v.(type) {
+	case []int64:
+		out := make([]int64, 0, len(s))
+		for _, n := range s {
+			if n > 0 {
+				out = append(out, n)
+			}
+		}
+		return out
+	case []int:
+		out := make([]int64, 0, len(s))
+		for _, n := range s {
+			if n > 0 {
+				out = append(out, int64(n))
+			}
+		}
+		return out
+	case []any:
+		out := make([]int64, 0, len(s))
+		for _, item := range s {
+			if n := toInt64(item); n > 0 {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // SendDraft — tg_send_draft / tg send.
@@ -1629,6 +1680,9 @@ func ListDrafts(s *config.Settings, status string) (*omap.Map, error) {
 		}
 		row.Set("status", d.Status).Set("text", d.Text).
 			Set("created_at", d.CreatedAt).Set("expires_at", d.ExpiresAt).Set("message_id", d.MessageID)
+		if len(d.FileMessageIDs) > 0 {
+			row.Set("file_message_ids", d.FileMessageIDs)
+		}
 		if d.SendAt != nil {
 			row.Set("send_at", *d.SendAt)
 		}

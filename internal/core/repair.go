@@ -47,6 +47,11 @@ func RepairSentIDs(ctx context.Context, s *config.Settings) {
 				taken[d.Chat] = map[int64]bool{}
 			}
 			taken[d.Chat][*d.MessageID] = true
+			for _, fid := range d.FileMessageIDs {
+				if fid > 0 {
+					taken[d.Chat][fid] = true
+				}
+			}
 			continue
 		}
 		if d.SentAt == nil {
