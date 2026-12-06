@@ -114,7 +114,7 @@ func TestEditTargetIgnoresSentDeleteDraft(t *testing.T) {
 	if _, err := box.MarkSent(delOnly.ID, 777, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := editTarget(s, "test", 777); err == nil {
+	if _, err := editTarget(s, "test", 777, 0); err == nil {
 		t.Fatal("editTarget перепутал sent-черновик удаления с исходным сообщением")
 	}
 	var bad *Bad
@@ -127,10 +127,10 @@ func TestEditTargetIgnoresSentDeleteDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := box.MarkSent(orig.ID, 777, time.Now().UTC().Format(time.RFC3339)); err != nil {
+	if _, err := box.MarkSent(orig.ID, 777, time.Now().UTC().Format(time.RFC3339), outbox.SentMeta{PeerID: -1000000000077}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := editTarget(s, "test", 777)
+	got, err := editTarget(s, "test", 777, 0)
 	if err != nil || got.ID != orig.ID {
 		t.Fatalf("editTarget вернул %v (%v), ждали исходный %s", got, err, orig.ID)
 	}
@@ -801,13 +801,32 @@ func TestDeleteFileMessageIDs(t *testing.T) {
 		t.Fatalf("чужой id 2017583 должен отклоняться: %v", err)
 	}
 
-	// WaitForDecision и ListDrafts возвращают file_message_ids.
+	// WaitForDecision и ListDrafts возвращают точные file_message_ids в исходном порядке.
 	waitOut, err := WaitForDecision(context.Background(), s, d.ID, time.Second)
 	if err != nil {
 		t.Fatalf("WaitForDecision: %v", err)
 	}
-	if fids, ok := waitOut.Get("file_message_ids"); !ok || len(fids.([]int64)) != 2 {
-		t.Fatalf("WaitForDecision не вернул file_message_ids: %v", waitOut)
+	if fids, ok := waitOut.Get("file_message_ids"); !ok || len(fids.([]int64)) != 2 || fids.([]int64)[0] != 2017584 || fids.([]int64)[1] != 2017585 {
+		t.Fatalf("WaitForDecision не вернул точные file_message_ids: %v", waitOut)
+	}
+	listOut, err := ListDrafts(s, outbox.Sent)
+	if err != nil {
+		t.Fatalf("ListDrafts: %v", err)
+	}
+	foundInList := false
+	if rows, ok := listOut.Get("drafts"); ok {
+		for _, r := range rows.([]*omap.Map) {
+			if id, _ := r.Get("id"); id == d.ID {
+				foundInList = true
+				fids, ok := r.Get("file_message_ids")
+				if !ok || len(fids.([]int64)) != 2 || fids.([]int64)[0] != 2017584 || fids.([]int64)[1] != 2017585 {
+					t.Fatalf("ListDrafts не вернул точные file_message_ids: %v", r)
+				}
+			}
+		}
+	}
+	if !foundInList {
+		t.Fatalf("черновик %s не найден в ListDrafts", d.ID)
 	}
 
 	// 2. Несколько файлов без текста (message_id = ids[0], file_message_ids = [ids[0], ids[1]]).
@@ -890,8 +909,42 @@ func TestDeleteScheduledFileMessageIDsSplitRelink(t *testing.T) {
 	// Волна 2: перепривязан файл (95 → 3614945) → оба реальных id принимаются.
 	relinkScheduled(s, 1, [][2]int64{{95, 3614945}})
 	for _, rid := range []int64{3614944, 3614945} {
-		if got, err := ownSentTarget(s, "saved", rid, 0); err != nil || got.ID != d.ID || got.Scheduled {
+		if got, err := ownSentTarget(s, "saved", rid, 0); err != nil || got.ID != d.ID || got.HasScheduledPending() {
 			t.Fatalf("после полной перепривязки ownSentTarget(%d): got=%+v err=%v", rid, got, err)
 		}
+	}
+}
+
+func TestDeleteRejectedAfterRollbackWithPendingFileScheduled(t *testing.T) {
+	s := deleteEnv(t)
+	s.Chats["saved"] = config.ChatRule{Alias: "saved", Peer: "me", Read: true, Send: true}
+	s.ChatOrder = append(s.ChatOrder, "saved")
+	box := outbox.New(s.DataDir())
+
+	d, err := box.Create(outbox.CreateOpts{Chat: "saved", Text: "напоминание с файлом", TTLMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := box.MarkSent(d.ID, 94, time.Now().UTC().Format(time.RFC3339), outbox.SentMeta{
+		PeerID: 1, Scheduled: true, FileMessageIDs: []int64{95},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Откат на старую сборку: основной ID перепривязан, Scheduled сброшен, но FileScheduled=[true] остался.
+	if _, err := box.Update(d.ID, func(d *outbox.Draft) error {
+		realMain := int64(3614944)
+		d.MessageID = &realMain
+		d.Scheduled = false
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var dn *Denied
+	if _, err := ownSentTarget(s, "saved", 95, 0); !errors.As(err, &dn) || !strings.Contains(err.Error(), "отложенных") {
+		t.Fatalf("оставшийся queue ID 95 после отката должен отклоняться как отложенный: %v", err)
+	}
+	relinkScheduled(s, 1, [][2]int64{{95, 3614945}})
+	if got, err := ownSentTarget(s, "saved", 3614945, 0); err != nil || got.ID != d.ID || got.HasScheduledPending() {
+		t.Fatalf("после до-перепривязки файла 3614945 должен приниматься: got=%+v err=%v", got, err)
 	}
 }

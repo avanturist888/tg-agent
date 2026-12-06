@@ -149,7 +149,7 @@ func TestSendDraftKeepsMessageID(t *testing.T) {
 		{"текст", outbox.Draft{Text: "привет", Fmt: "markdown"}, 3606036},
 		{"текст и файл", outbox.Draft{Text: "привет", Files: []outbox.FileSnap{{Path: "a.txt"}}}, 3606036},
 		{"только файлы", outbox.Draft{Files: []outbox.FileSnap{{Path: "a.txt"}, {Path: "b.txt"}}}, 500},
-		{"правка", outbox.Draft{Text: "стало", EditOf: 77}, 77},
+		{"правка", outbox.Draft{Text: "стало", EditOf: 77, EditPeer: 10}, 77},
 		{"удаление", outbox.Draft{DeleteOf: 88, DeleteOld: "старое", DeletePeer: 10}, 88},
 		{"голос", outbox.Draft{Vote: &outbox.VoteSpec{MessageID: 41, Options: []int{0}}}, 41},
 		{"опрос", outbox.Draft{Poll: &outbox.PollSpec{Question: "Кто идёт?", Options: []string{"я", "не я"}}}, 900},
@@ -175,7 +175,7 @@ func TestSendDraftSchedulesSelf(t *testing.T) {
 	}{
 		{"Избранное", tgc.Target{Kind: "self"}, outbox.Draft{Text: "привет"}, time.Minute},
 		{"обычный чат", tgc.Target{Kind: "user"}, outbox.Draft{Text: "привет"}, 0},
-		{"правка в Избранном", tgc.Target{Kind: "self"}, outbox.Draft{Text: "стало", EditOf: 77}, 0},
+		{"правка в Избранном", tgc.Target{Kind: "self", ID: 1}, outbox.Draft{Text: "стало", EditOf: 77, EditPeer: 1}, 0},
 		{"удаление в Избранном", tgc.Target{Kind: "self", ID: 1}, outbox.Draft{DeleteOf: 88, DeleteOld: "старое", DeletePeer: 1}, 0},
 		{"файлы в Избранном", tgc.Target{Kind: "self"}, outbox.Draft{Files: []outbox.FileSnap{{Path: "a.txt"}}}, time.Minute},
 		{"опрос в Избранном", tgc.Target{Kind: "self"}, outbox.Draft{Poll: &outbox.PollSpec{Question: "Кто?", Options: []string{"я"}}}, time.Minute},

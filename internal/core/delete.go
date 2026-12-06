@@ -54,7 +54,7 @@ func validateDeleteOrig(s *config.Settings, orig *outbox.Draft, msgID int64) (*o
 	if err := visibleDraft(s, orig); err != nil {
 		return nil, err
 	}
-	if orig.Scheduled {
+	if orig.HasScheduledPending() {
 		return nil, denied("Сообщение %d в чате '%s' ещё в очереди отложенных — дождись доставки в чат, потом удаляй.", msgID, s.Ref(orig.Chat))
 	}
 	if orig.Repaired {
@@ -136,7 +136,7 @@ func DeleteMessage(ctx context.Context, s *config.Settings, chat string, message
 		if d.Chat != rule.Alias || d.Status != outbox.Sent || d.MessageID == nil || d.DeleteOf != 0 || d.Vote != nil || d.Bot != nil {
 			return nil, &Bad{Msg: fmt.Sprintf("Черновик %s не отправлен в этот чат — удалять нечего.", draftID)}
 		}
-		if d.Scheduled {
+		if d.HasScheduledPending() {
 			return nil, denied("Черновик %s ещё в очереди отложенных — дождись доставки в чат, потом удаляй.", draftID)
 		}
 		if d.Repaired {

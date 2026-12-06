@@ -187,6 +187,7 @@ func (o *Outbox) Create(opts CreateOpts) (*Draft, error) {
 		TopicTitle: opts.TopicTitle,
 		EditOf:     opts.EditOf,
 		EditOld:    opts.EditOld,
+		EditPeer:   opts.EditPeer,
 		DeleteOf:   opts.DeleteOf,
 		DeleteOld:  opts.DeleteOld,
 		DeletePeer: opts.DeletePeer,

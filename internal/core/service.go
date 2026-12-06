@@ -1301,6 +1301,10 @@ func sendDraft(ctx context.Context, c draftSender, t tgc.Target, d *outbox.Draft
 
 func sendDraftBody(ctx context.Context, c draftSender, t tgc.Target, d *outbox.Draft) (*omap.Map, error) {
 	if d.EditOf != 0 { // правка отправленного: только текст
+		peerID := t.MarkedID()
+		if d.EditPeer == 0 || d.EditPeer != peerID {
+			return nil, denied("Alias '%s' теперь указывает на другой чат — правка сообщения %d не выполняется.", d.Chat, d.EditOf)
+		}
 		return c.EditMessage(ctx, t, int(d.EditOf), d.Text, d.Fmt)
 	}
 	if d.DeleteOf != 0 { // удаление своего отправленного сообщения
