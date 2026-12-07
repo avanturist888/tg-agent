@@ -16,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -672,13 +673,18 @@ func handleAccessCallback(ctx context.Context, s *config.Settings, q *bot.Callba
 	bot.AnswerCallback(ctx, s, q.ID, reply)
 	logEvent(s, "access_"+r.Status, "request_id", id, "scope", r.Scope, "chat_id", r.Peer, "title", r.Title, "alias", r.Alias,
 		"read", r.CanRead, "send", r.CanSend, "auto_send", r.CanAuto, "by", "telegram_button")
+	accessTells.Add(1)
 	go func() {
+		defer accessTells.Done()
 		ctx := context.WithoutCancel(ctx)
 		afterAccess(ctx, r) // ленты и группы — до сообщения агенту: он сразу пойдёт читать
 		tellAccess(ctx, s, r)
 	}()
 	return nil
 }
+
+// accessTells — фоновые досылки решения по запросам доступа (тесты дожидаются их до очистки окружения).
+var accessTells sync.WaitGroup
 
 // tellAccess — довести записанное решение: то, что ещё не доведено, —
 // итог в карточку (CardShown), сообщение агенту (AgentTold); отметки —

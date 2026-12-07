@@ -49,6 +49,7 @@ func watchEnv(t *testing.T) *config.Settings {
 	currentSession = func(context.Context, string) string { return "" }
 	threadInfo = func(context.Context, string) (t3.SessionThread, error) { return t3.SessionThread{}, t3.NoThread }
 	t.Cleanup(func() { threadOf, currentSession, threadInfo = oldThread, oldCur, oldInfo })
+	t.Cleanup(func() { accessTells.Wait() })
 	threadMemo.Lock()
 	clear(threadMemo.m)
 	threadMemo.Unlock()
