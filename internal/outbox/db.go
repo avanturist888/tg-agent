@@ -195,6 +195,7 @@ func (o *Outbox) Create(opts CreateOpts) (*Draft, error) {
 		Vote:       opts.Vote,
 		Bot:        opts.Bot,
 		Sticker:    opts.Sticker,
+		Leave:      opts.Leave,
 	}
 	if opts.SendAt != nil {
 		at := audit.FormatTime(*opts.SendAt)

@@ -388,6 +388,9 @@ func Notify(ctx context.Context, s *config.Settings, d *outbox.Draft, title, not
 }
 
 func title(s *config.Settings, d *outbox.Draft) string {
+	if d.Leave != nil {
+		return leaveTitle()
+	}
 	t := d.Chat
 	if rule, ok := s.Chats[d.Chat]; ok {
 		t = rule.Title
@@ -1137,6 +1140,9 @@ func CloseCard(ctx context.Context, s *config.Settings, draftID string, result *
 			mid, _ = result.Get("message_id")
 		}
 		summary = fmt.Sprintf("✅ **Отправлено** в %s (id %v)", time.Now().Format("15:04"), mid)
+		if d.Leave != nil {
+			summary = leaveSummary(d)
+		}
 	}
 	card(ctx, s, d.BotMessageID, d, summary)
 }
@@ -1619,6 +1625,12 @@ func WaitForDecision(ctx context.Context, s *config.Settings, draftID string, ti
 			"Действие в BotFather не вышло (error, botfather_replies). Повтор — tg_send_draft(draft_id) "+
 				"или новый tg_botfather, если BotFather отказал по существу."), nil
 	}
+	if d.Status == outbox.Approved && d.SendError != nil && d.Leave != nil {
+		return omap.New().Set("draft_id", draftID).Set("status", "send_failed").Set("error", *d.SendError).
+			Set("leave", leaveResult(d.Leave)).Set("hint",
+			"Владелец НАЖАЛ «Выйти», но выйти не вышло (error, leave.failed). Повтор — tg_send_draft(draft_id): "+
+				"новое подтверждение не нужно, уже покинутые чаты пропускаются."), nil
+	}
 	if d.Status == outbox.Approved && d.SendError != nil {
 		return omap.New().Set("draft_id", draftID).Set("chat", s.Ref(d.Chat)).Set("status", "send_failed").
 			Set("error", *d.SendError).Set("hint",
@@ -1652,7 +1664,9 @@ func WaitForDecision(ctx context.Context, s *config.Settings, draftID string, ti
 	var hint string
 	switch d.Status {
 	case outbox.Sent:
-		if d.DeleteOf != 0 {
+		if d.Leave != nil {
+			hint = "Выход выполнен: left — из каких вышел, failed — где не вышло и почему."
+		} else if d.DeleteOf != 0 {
 			hint = "Удалено."
 		} else {
 			hint = "Отправлено."
@@ -1673,6 +1687,10 @@ func WaitForDecision(ctx context.Context, s *config.Settings, draftID string, ti
 		if r := botOpResult(s, draftID); r != nil {
 			out.Set("botfather", r)
 		}
+	}
+	if d.Leave != nil {
+		out.Delete("message_id")
+		out.Set("leave", leaveResult(d.Leave))
 	}
 	return out, nil
 }
@@ -1802,6 +1820,9 @@ func finalSummary(s *config.Settings, d *outbox.Draft) string {
 }
 
 func sentSummary(s *config.Settings, d *outbox.Draft, mid any) string {
+	if d.Leave != nil {
+		return leaveSummary(d)
+	}
 	done := "Отправлено"
 	if d.EditOf != 0 {
 		done = "Исправлено"
@@ -1875,7 +1896,10 @@ func ApproveAndSend(ctx context.Context, s *config.Settings, draftID, by string)
 	if err != nil {
 		return "", err
 	}
-	if _, err := sendable(s, d.Chat); err != nil {
+	if d.Leave != nil {
+		return "", denied("Выход из каналов и групп подтверждается только кнопкой «Выйти» в боте подтверждений.")
+	}
+	if _, err := draftSendable(s, d); err != nil {
 		return "", err
 	}
 	if _, err := box.Approve(draftID, by); err != nil {
@@ -1905,6 +1929,9 @@ func EditDraft(ctx context.Context, s *config.Settings, draftID, text, by string
 		}
 		if d.Sticker != "" {
 			return &Bad{"Черновик стикера нельзя править текстом."}
+		}
+		if d.Leave != nil {
+			return &Bad{"Черновик выхода из чатов нельзя править текстом."}
 		}
 		if text == "" && len(d.Files) == 0 {
 			return &Bad{"Пустое сообщение: нужен текст или файлы."}

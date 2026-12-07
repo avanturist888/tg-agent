@@ -42,6 +42,9 @@ func RepairSentIDs(ctx context.Context, s *config.Settings) {
 	}
 	var todo []item
 	for _, d := range drafts {
+		if d.Leave != nil { // выход из чатов: сообщения нет
+			continue
+		}
 		if d.MessageID != nil && *d.MessageID > 0 {
 			if taken[d.Chat] == nil {
 				taken[d.Chat] = map[int64]bool{}

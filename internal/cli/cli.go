@@ -697,6 +697,10 @@ func cmdApprove(ctx context.Context, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	if d.Leave != nil {
+		return fail(errors.New("выход из каналов и групп подтверждается только кнопкой «Выйти» в боте " +
+			"подтверждений — tg approve его не одобряет (отменить — tg reject " + d.ID + ")"))
+	}
 	fmt.Printf("Чат: %s\n--- текст ---\n%s\n-------------\n", d.Chat, d.Text)
 	if d.Status != outbox.Pending {
 		fmt.Printf("Статус: %s — подтверждать нечего.\n", d.Status)

@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"tgagent/internal/attach"
 	"tgagent/internal/audit"
@@ -262,6 +263,9 @@ func heading(d *outbox.Draft) string {
 		}
 		return who + " просит удалить своё сообщение"
 	}
+	if d.Leave != nil { // автоотправки у выхода нет
+		return who + " просит выйти из каналов и групп"
+	}
 	if d.Status == outbox.Scheduled || d.ApprovedBy() == "auto_send" {
 		if d.Poll != nil {
 			return who + " отправляет опрос (автоотправка)"
@@ -308,6 +312,9 @@ func CardMarkdown(d *outbox.Draft, title, note, status string) string {
 		"🤖 **" + heading(d) + "**",
 		fmt.Sprintf("Чат: **%s** (`%s`)", MDEscape(title), d.Chat),
 	}
+	if d.Leave != nil {
+		head[1] = "Где: **" + MDEscape(title) + "**"
+	}
 	if d.Topic != 0 {
 		head = append(head, "Тема: **"+MDEscape(topicLabel(d))+"**")
 	}
@@ -344,6 +351,12 @@ func CardMarkdown(d *outbox.Draft, title, note, status string) string {
 		body = "🗳 " + richtext.PreserveBreaks(MDEscape(voteLine(d.Vote)))
 	} else if d.Bot != nil {
 		body = "🤖 " + MDEscape(BotLine(d.Bot))
+	} else if d.Leave != nil {
+		what, lines := LeaveLines(d.Leave)
+		for i, l := range lines {
+			lines[i] = MDEscape(l)
+		}
+		body = richtext.PreserveBreaks("🚪 **" + MDEscape(what) + "**\n\n" + strings.Join(lines, "\n"))
 	} else if d.Sticker != "" {
 		body = "🧩 Стикер: " + MDEscape(d.Sticker)
 	} else if d.Text != "" {
@@ -461,6 +474,9 @@ func CardHTML(d *outbox.Draft, title, note, status string) string {
 		"🤖 <b>" + heading(d) + "</b>",
 		fmt.Sprintf("Чат: <b>%s</b> (<code>%s</code>)", html.EscapeString(title), html.EscapeString(d.Chat)),
 	}
+	if d.Leave != nil {
+		head[1] = "Где: <b>" + html.EscapeString(title) + "</b>"
+	}
 	if d.Topic != 0 {
 		head = append(head, "Тема: <b>"+html.EscapeString(topicLabel(d))+"</b>")
 	}
@@ -497,6 +513,9 @@ func CardHTML(d *outbox.Draft, title, note, status string) string {
 		body = "🗳 " + html.EscapeString(voteLine(d.Vote))
 	} else if d.Bot != nil {
 		body = "🤖 " + html.EscapeString(BotLine(d.Bot))
+	} else if d.Leave != nil {
+		what, lines := LeaveLines(d.Leave)
+		body = "🚪 <b>" + html.EscapeString(what) + "</b>\n\n" + html.EscapeString(strings.Join(lines, "\n"))
 	} else if d.Sticker != "" {
 		body = "🧩 Стикер: " + html.EscapeString(d.Sticker)
 	}
@@ -521,7 +540,62 @@ func verb(d *outbox.Draft) string {
 	if d.Bot != nil {
 		return "Выполнить"
 	}
+	if d.Leave != nil {
+		return "Выйти"
+	}
 	return "Отправить"
+}
+
+// leaveCardBudget — сколько символов (UTF-16, как считает Telegram) может
+// занять карточка выхода без итога: сообщение бота — до 4096, а простой
+// текст режется на 4000 (truncate); запас — под итог, который допишется
+// после нажатия («✅ Вышел из …», «⚠️ Не отправлено — …»).
+const leaveCardBudget = 4000 - 600
+
+// LeaveLines — карточка выхода: заголовок «Выйти из N чатов» и по строке на
+// КАЖДЫЙ чат (название, @username, вид и id — две группы с одинаковым
+// названием различимы). Список не укорачивается: что владелец не увидел,
+// кнопка не подтверждает; влезет ли карточка — LeaveCardFits.
+func LeaveLines(l *outbox.LeaveSpec) (head string, lines []string) {
+	kinds := map[string]string{"channel": "канал", "supergroup": "супергруппа", "group": "группа"}
+	head = fmt.Sprintf("Выйти из %d %s:", len(l.Chats), plural(len(l.Chats), "чата", "чатов", "чатов"))
+	for i, c := range l.Chats {
+		name := c.Title
+		if name == "" {
+			name = "без названия"
+		}
+		line := fmt.Sprintf("%d. %s", i+1, truncate(name, 60))
+		if c.Username != "" {
+			line += " (@" + c.Username + ")"
+		}
+		if k := kinds[c.Kind]; k != "" {
+			line += " — " + k
+		}
+		lines = append(lines, line+fmt.Sprintf(", id %d", c.ID))
+	}
+	return head, lines
+}
+
+// LeaveCardFits — карточка выхода со всеми чатами и поводом целиком
+// помещается в сообщение бота в обоих видах (Markdown и HTML), с запасом под
+// итог. Не помещается — черновик не создают: список делят на партии.
+func LeaveCardFits(d *outbox.Draft, title, note string) bool {
+	for _, card := range []string{CardMarkdown(d, title, note, ""), CardHTML(d, title, note, "")} {
+		if len(utf16.Encode([]rune(card))) > leaveCardBudget {
+			return false
+		}
+	}
+	return true
+}
+
+func plural(n int, one, few, many string) string {
+	switch {
+	case n%10 == 1 && n%100 != 11:
+		return one
+	case n%10 >= 2 && n%10 <= 4 && (n%100 < 10 || n%100 >= 20):
+		return few
+	}
+	return many
 }
 
 // Keyboard — кнопки под карточкой. У автоотправки — «Отправить сейчас»

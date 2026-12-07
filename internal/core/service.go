@@ -1094,6 +1094,8 @@ func finishDraft(ctx context.Context, s *config.Settings, rule config.ChatRule, 
 		what, button = "голос УЙДЁТ САМ", "«Проголосовать» голосует само"
 	case d.Bot != nil:
 		what, button = "действие в BotFather ВЫПОЛНИТСЯ САМО", "«Выполнить» проводит диалог с BotFather само"
+	case d.Leave != nil:
+		what, button = "выход ВЫПОЛНИТСЯ САМ", "«Выйти» выходит из чатов само"
 	}
 	// fresh — актуальный статус черновика из базы одним чтением: пока
 	// показывали карточку, автоотправка могла уйти или черновик — отмениться.
@@ -1154,6 +1156,17 @@ func finishDraft(ctx context.Context, s *config.Settings, rule config.ChatRule, 
 			instruction = "Черновик сохранён, но свежий статус сейчас не прочитался — новый не создавай. Проверь tg_wait_approval(draft_id)."
 		case status != outbox.Pending:
 			instruction = fmt.Sprintf("Черновик уже в статусе '%s' — новый не создавай. Итог — tg_wait_approval(draft_id).", status)
+		case d.Leave != nil && late:
+			// выход — только кнопкой в боте: команды tg approve для него нет
+			instruction = fmt.Sprintf("Черновик сохранён и ждёт кнопки владельца, но бот подтверждений не ответил "+
+				"за %d с — карточка может появиться с опозданием. Вызови tg_wait_approval с этим draft_id. "+
+				"Выход из чатов подтверждается ТОЛЬКО кнопкой «Выйти» в боте (tg approve его не одобряет): если "+
+				"карточка так и не пришла — отмени черновик (tg_cancel_draft) и создай новый позже, когда бот "+
+				"доступен.", int(draftCardWait.Seconds()))
+		case d.Leave != nil && cardID == 0:
+			instruction = "Бот подтверждений недоступен, карточку показать не удалось. Выход из чатов подтверждается " +
+				"ТОЛЬКО кнопкой «Выйти» в боте (tg approve его не одобряет): скажи человеку, отмени черновик " +
+				"(tg_cancel_draft) и создай новый позже, когда бот доступен."
 		case late:
 			// исход неизвестен: карточка могла уйти или прийти позже — черновик
 			// всё равно ждёт решения человека, согласия это не даёт
@@ -1251,7 +1264,7 @@ func deliverClaimed(ctx context.Context, s *config.Settings, draftID, by string)
 	if err != nil {
 		return nil, err
 	}
-	rule, err := sendable(s, d.Chat)
+	rule, err := draftSendable(s, d)
 	if err != nil {
 		return nil, err
 	}
@@ -1260,6 +1273,10 @@ func deliverClaimed(ctx context.Context, s *config.Settings, draftID, by string)
 	}
 	if mid, ok := unsavedSent(s, draftID); ok {
 		return nil, denied("Черновик %s уже отправлен (message_id %d), отметка в базу ещё не записалась — второй раз не отправляю.", draftID, mid)
+	}
+	if d.Leave != nil { // выход из каналов и групп: по снимкам черновика
+		result, err := deliverLeave(ctx, s, d, by)
+		return result, classifySend(err)
 	}
 	if d.DeleteOf != 0 && !s.IsTelegram() {
 		return nil, &Bad{Msg: fmt.Sprintf("Удаление сообщений пока доступно только в Telegram (%s не поддерживается).", NetName(s.Network))}
@@ -1663,8 +1680,11 @@ func SendDraft(ctx context.Context, s *config.Settings, draftID, confirmation st
 	if err := visibleDraft(s, d); err != nil {
 		return nil, err
 	}
-	if _, err := sendable(s, d.Chat); err != nil {
+	if _, err := draftSendable(s, d); err != nil {
 		return nil, err
+	}
+	if d.Leave != nil && d.Status == outbox.Pending {
+		return nil, denied("Выход из чатов — только кнопкой владельца в боте. Жди её: tg_wait_approval(draft_id).")
 	}
 	confirmation = strings.TrimSpace(confirmation)
 	if d.Status == outbox.Scheduled {
@@ -1732,6 +1752,9 @@ func ListDrafts(s *config.Settings, status string) (*omap.Map, error) {
 		}
 		if d.Sticker != "" {
 			row.Set("sticker", d.Sticker)
+		}
+		if d.Leave != nil {
+			row.Set("leave", leaveResult(d.Leave).Set("count", len(d.Leave.Chats)))
 		}
 		row.Set("status", d.Status).Set("text", d.Text).
 			Set("created_at", d.CreatedAt).Set("expires_at", d.ExpiresAt).Set("message_id", d.MessageID)

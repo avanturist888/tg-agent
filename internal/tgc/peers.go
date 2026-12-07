@@ -383,7 +383,7 @@ func (c *Conn) resolveID(ctx context.Context, marked int64) (Target, error) {
 	if t, ok := lookup(); ok {
 		return t, nil
 	}
-	return Target{}, fmt.Errorf("чат %d не найден среди диалогов аккаунта", marked)
+	return Target{}, missing(marked, "не найден среди диалогов аккаунта")
 }
 
 // Dialog — строка списка диалогов.

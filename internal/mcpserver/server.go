@@ -187,6 +187,12 @@ type archiveChatIn struct {
 	Unarchive bool   `json:"unarchive,omitempty" jsonschema:"true — достать из архива; по умолчанию убрать в архив"`
 }
 
+type leaveChatsIn struct {
+	Account string  `json:"account,omitempty" jsonschema:"аккаунт (по умолчанию основной)"`
+	ChatIDs []int64 `json:"chat_ids" jsonschema:"id каналов и групп из tg_unfiled_chats или tg_folder_chats (до 50)"`
+	Note    string  `json:"note,omitempty" jsonschema:"зачем — владелец увидит на карточке"`
+}
+
 type createFolderIn struct {
 	Account string   `json:"account,omitempty" jsonschema:"аккаунт (по умолчанию основной)"`
 	Title   string   `json:"title" jsonschema:"название папки"`
@@ -459,6 +465,16 @@ send=true — с отправкой. Ждать решение — tg_wait_acces
 					return nil, err
 				}
 				return core.ArchiveChat(ctx, s, in.ChatID, !in.Unarchive)
+			})
+		})
+
+	mcp.AddTool(server, &mcp.Tool{Name: "tg_leave_chats", Description: `Черновик выхода владельца из каналов и групп (не личек). Требует manage_folders=true. Только кнопкой владельца, без автоотправки → tg_wait_approval(draft_id): left/failed.`},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in leaveChatsIn) (*mcp.CallToolResult, any, error) {
+			return run(ctx, 10*time.Minute, func(ctx context.Context, s *config.Settings) (*omap.Map, error) {
+				if err := checkAccount(in.Account); err != nil {
+					return nil, err
+				}
+				return core.DraftLeave(ctx, s, in.ChatIDs, in.Note)
 			})
 		})
 

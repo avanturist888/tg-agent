@@ -82,6 +82,26 @@ type BotSpec struct {
 	EnvKey   string `json:"env_key,omitempty"`
 }
 
+// LeaveSpec — не сообщение, а выход владельца из каналов и групп
+// (tg_leave_chats). Только кнопкой владельца, без автоотправки. Chats —
+// снимки на момент создания черновика: выход идёт ровно по ним (id и
+// access_hash), без нового поиска по названию или alias.
+type LeaveSpec struct {
+	Chats []LeaveChat `json:"chats"`
+}
+
+// LeaveChat — снимок чата для выхода и итог по нему.
+type LeaveChat struct {
+	ID       int64  `json:"id"`   // marked peer ID (формат Bot API: -100… канал/супергруппа, -… группа)
+	Kind     string `json:"kind"` // channel, supergroup, group
+	Hash     int64  `json:"access_hash,omitempty"`
+	Title    string `json:"title"`
+	Username string `json:"username,omitempty"`
+	// итог выполнения: Left — вышел (или уже не участник), Error — не вышло
+	Left  bool   `json:"left,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
 // KindPhoto — файл уходит фотографией (Telegram покажет его прямо в ленте).
 const KindPhoto = "photo"
 
@@ -146,6 +166,8 @@ type Draft struct {
 	Bot *BotSpec
 	// Sticker — отправка стикера в виде "<pack>/<document_id>" (без текста и файлов)
 	Sticker string
+	// Leave — не сообщение, а выход из каналов и групп (Chat пуст)
+	Leave *LeaveSpec
 	// CardDue — окончательный итог (отправлено, отменено, протухло) в
 	// карточке ещё не показан: ставит та же запись, что меняет статус
 	// (MarkSent, Cancel, протухание), CardDueAt — когда; снимает показ
@@ -165,7 +187,7 @@ var known = map[string]bool{
 	"history": true, "send_at": true, "topic": true, "topic_title": true, "edit_of": true, "edit_old": true, "edit_peer": true,
 	"delete_of": true, "delete_old": true, "delete_peer": true, "peer_id": true, "scheduled": true,
 	"main_scheduled": true, "file_scheduled": true, "scheduled_queue_ids": true, "repaired": true,
-	"poll": true, "vote": true, "bot": true, "sticker": true, "card_due": true, "card_due_at": true,
+	"poll": true, "vote": true, "bot": true, "sticker": true, "leave": true, "card_due": true, "card_due_at": true,
 }
 
 func (d *Draft) MarshalJSON() ([]byte, error) {
@@ -234,6 +256,9 @@ func (d *Draft) MarshalJSON() ([]byte, error) {
 	if d.Sticker != "" {
 		m.Set("sticker", d.Sticker)
 	}
+	if d.Leave != nil {
+		m.Set("leave", d.Leave)
+	}
 	if d.CardDue {
 		m.Set("card_due", true)
 		m.Set("card_due_at", d.CardDueAt)
@@ -284,6 +309,7 @@ func (d *Draft) UnmarshalJSON(data []byte) error {
 		Vote              *VoteSpec         `json:"vote"`
 		Bot               *BotSpec          `json:"bot"`
 		Sticker           string            `json:"sticker"`
+		Leave             *LeaveSpec        `json:"leave"`
 		CardDue           bool              `json:"card_due"`
 		CardDueAt         string            `json:"card_due_at"`
 	}
@@ -298,7 +324,7 @@ func (d *Draft) UnmarshalJSON(data []byte) error {
 		Topic: aux.Topic, TopicTitle: aux.TopicTitle, EditOf: aux.EditOf, EditOld: aux.EditOld, EditPeer: aux.EditPeer,
 		DeleteOf: aux.DeleteOf, DeleteOld: aux.DeleteOld, DeletePeer: aux.DeletePeer, PeerID: aux.PeerID,
 		Scheduled: aux.Scheduled, MainScheduled: aux.MainScheduled, FileScheduled: aux.FileScheduled, Repaired: aux.Repaired, Poll: aux.Poll, Vote: aux.Vote,
-		Bot: aux.Bot, Sticker: aux.Sticker, CardDue: aux.CardDue, CardDueAt: aux.CardDueAt,
+		Bot: aux.Bot, Sticker: aux.Sticker, Leave: aux.Leave, CardDue: aux.CardDue, CardDueAt: aux.CardDueAt,
 	}
 	if d.Status == "" {
 		d.Status = Pending
@@ -427,6 +453,8 @@ type CreateOpts struct {
 	Bot *BotSpec
 	// Sticker — отправка стикера "<pack>/<document_id>" вместо текста и файлов
 	Sticker string
+	// Leave — выход из каналов и групп вместо сообщения
+	Leave *LeaveSpec
 }
 
 // ApprovedBy — кем одобрен черновик (последнее событие approved).
