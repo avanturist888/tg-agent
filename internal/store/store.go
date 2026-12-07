@@ -15,8 +15,7 @@
 // своих файлах и в диспетчере учётных данных — state.db можно смотреть и
 // копировать для разбора, не раздавая доступ к аккаунтам.
 //
-// Схема — версии в schema.go (PRAGMA user_version). Старые JSON-файлы
-// установок до переезда импортирует Open (legacy.go) и откладывает рядом.
+// Схема — версии в schema.go (PRAGMA user_version).
 package store
 
 import (
@@ -28,7 +27,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,13 +43,13 @@ const busyTimeout = 15 * time.Second
 
 // DB — база одного профиля.
 type DB struct {
-	Dir     string // data/ профиля
-	sql     *sql.DB
-	pending atomic.Bool // перенос старых файлов отложен (LegacyPending)
-
-	blockedMu sync.Mutex
-	blocked   string // почему перенос ждёт (LegacyBlocked)
+	Dir string // data/ профиля
+	sql *sql.DB
 }
+
+// UnsavedDir — квитанции ушедшего, чья отметка не легла в базу
+// (core.markSentDurably): <data>/sent-unsaved/<id>, внутри message_id и at.
+const UnsavedDir = "sent-unsaved"
 
 var (
 	openMu sync.Mutex
@@ -60,7 +58,7 @@ var (
 
 // Open — база в каталоге dir (data/ профиля). Одна на процесс и каталог:
 // повторный вызов отдаёт уже открытую. При первом открытии — схема до
-// текущей версии и импорт старых JSON-файлов.
+// текущей версии.
 func Open(dir string) (*DB, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -103,39 +101,16 @@ func open(dir string) (*DB, error) {
 		raw.Close()
 		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, FileName), err)
 	}
-	if err := db.ImportLegacy(); err != nil {
-		raw.Close()
-		return nil, fmt.Errorf("%s: импорт старых файлов: %w", filepath.Join(dir, FileName), err)
-	}
 	return db, nil
 }
-
-// ErrRolledBack — состояние профиля выгружено для старой сборки
-// (tg rollback): эта сборка его больше не меняет.
-var ErrRolledBack = errors.New("состояние выгружено для отката на старую сборку (tg rollback) — эта сборка его больше не меняет; вернуться — обновление через scripts\\build.ps1")
 
 // Write — транзакция записи. fn видит базу целиком и меняет её атомарно:
 // другой процесс не вклинится между чтением и записью. Внутри fn — никаких
 // сетевых вызовов: транзакция держит запись для всех процессов профиля.
-//
-// После tg rollback (RolledBack) запись закрыта — ErrRolledBack: всё, что
-// эта сборка записала бы после выгрузки, старая не увидела бы (новый
-// черновик, отмена выгруженного). Отметку ставит выгрузка внутри своей
-// транзакции записи, а проверка здесь — уже под BEGIN IMMEDIATE: запись,
-// начатая до отметки, попала в выгрузку, начатая после — видит отметку.
 func (db *DB) Write(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	return db.write(ctx, false, fn)
-}
-
-// write — Write; always — и после отката (миграция схемы, сама выгрузка).
-func (db *DB) write(ctx context.Context, always bool, fn func(tx *sql.Tx) error) error {
 	tx, err := db.sql.BeginTx(ctx, nil) // _txlock=immediate → BEGIN IMMEDIATE
 	if err != nil {
 		return err
-	}
-	if !always && RolledBack(db.Dir) {
-		_ = tx.Rollback()
-		return ErrRolledBack
 	}
 	// и при панике в fn (её ловят выше, процесс живёт): незакрытая
 	// транзакция держала бы запись для всех процессов профиля. После

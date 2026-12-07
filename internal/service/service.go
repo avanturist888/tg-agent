@@ -30,11 +30,9 @@ func Run(ctx context.Context, loader func() (*config.Settings, error)) error {
 	if err != nil {
 		return err
 	}
-	// база состояния — до всего остального: при первом запуске после
-	// обновления она переносит старые JSON-файлы, а не открылась (например,
+	// база состояния — до всего остального: не открылась (например,
 	// записана более новой сборкой) — работать дальше нельзя
-	db, err := store.Open(s.DataDir())
-	if err != nil {
+	if _, err := store.Open(s.DataDir()); err != nil {
 		_ = audit.Log(s.AuditPath(), "service_failed", "error", err.Error())
 		return err
 	}
@@ -49,7 +47,7 @@ func Run(ctx context.Context, loader func() (*config.Settings, error)) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	done := make(chan struct{}, 9)
+	done := make(chan struct{}, 8)
 	go func() {
 		defer func() { done <- struct{}{} }()
 		_ = srv.Serve(ctx)
@@ -73,24 +71,6 @@ func Run(ctx context.Context, loader func() (*config.Settings, error)) error {
 	go func() {
 		defer func() { done <- struct{}{} }()
 		core.RunUpstream(ctx, loader) // обновления MAX и PyMax → закреплённые карточки в боте
-	}()
-	go func() {
-		defer func() { done <- struct{}{} }()
-		// перенос старых JSON-файлов, если при запуске он ждал (отметки tg
-		// cutover ещё нет, файл держит старая сборка) — скоро снова; файл,
-		// появившийся после отката на старую сборку, — влить и его.
-		// Черновики, одобренные в старой сборке и перенесённые позже, дошлёт
-		// уборка автоотправки (recoverApproved)
-		for ctx.Err() == nil {
-			wait := legacySweepEvery
-			if db.LegacyPending() {
-				wait = legacyRetryEvery
-			}
-			sleep(ctx, wait)
-			if err := db.ImportLegacy(); err != nil {
-				_ = audit.Log(s.AuditPath(), "legacy_import_failed", "error", err.Error())
-			}
-		}
 	}()
 	svcCtx := ctx
 	go func() {
@@ -134,7 +114,7 @@ func Run(ctx context.Context, loader func() (*config.Settings, error)) error {
 		core.RecoverInterrupted(ctx, s) // у своего бота это делает RunButtons
 	}
 	<-ctx.Done()
-	for range 9 {
+	for range 8 {
 		<-done
 	}
 	_ = audit.Log(s.AuditPath(), "service_stop")
@@ -142,12 +122,6 @@ func Run(ctx context.Context, loader func() (*config.Settings, error)) error {
 }
 
 var repairOnce sync.Once
-
-// legacySweepEvery — как часто служба ищет старые JSON-файлы в data/.
-const legacySweepEvery = 10 * time.Minute
-
-// legacyRetryEvery — как скоро повторить отложенный перенос.
-const legacyRetryEvery = 5 * time.Second
 
 func reconcile(ctx context.Context, loader func() (*config.Settings, error)) {
 	s, err := loader()

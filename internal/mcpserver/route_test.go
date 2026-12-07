@@ -14,6 +14,7 @@ import (
 	"tgagent/internal/config"
 	"tgagent/internal/core"
 	"tgagent/internal/inbox"
+	"tgagent/internal/store"
 	"tgagent/internal/svc"
 )
 
@@ -45,7 +46,13 @@ func routeEnv(t *testing.T) *fakeAccount {
 	}
 	write(".env", "TG_API_ID=1\nTG_API_HASH=x\nTG_SEND_POLICY=human_approval\nTG_BOT_ENV_FILE=nope\n")
 	write("config/chats.toml", "[[chat]]\nalias = \"team\"\nid = -100123\nsend = true\n")
-	write("data/account.json", `{"first_name":"Основной"}`)
+	db, err := store.Open(filepath.Join(config.Root, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutKV(context.Background(), db.Q(), store.KeyAccount, map[string]string{"first_name": "Основной"}); err != nil {
+		t.Fatal(err)
+	}
 	write("profiles/work/.env", "TG_API_ID=1\nTG_API_HASH=x\nTG_SEND_POLICY=human_approval\n")
 	write("profiles/work/config/chats.toml",
 		"[[chat]]\nalias = \"team\"\nid = -100555\n\n[[chat]]\nalias = \"client\"\nid = -100777\n")

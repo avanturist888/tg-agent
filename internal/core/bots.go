@@ -363,7 +363,6 @@ type BotEntry struct {
 	Username string   `json:"username"`
 	BotID    string   `json:"bot_id"`
 	Name     string   `json:"name,omitempty"`
-	Token    string   `json:"token,omitempty"` // только у старых записей: при чтении переезжает в диспетчер
 	SavedAt  string   `json:"saved_at"`
 	Source   string   `json:"source"`
 	Env      []string `json:"env,omitempty"` // куда ещё записан
@@ -373,87 +372,18 @@ type BotEntry struct {
 // сведений о боте в базу (таблица bots основного data/). Между процессами
 // сведения меняются по одной записи в транзакции (editBot), а не заменой
 // всей таблицы снимком: иначе снимок стёр бы записи, добавленные другим
-// процессом (или переносом bot_tokens.json) после его чтения.
+// процессом после его чтения.
 var vaultMu sync.Mutex
 
 var botsTab = store.NewTable[*BotEntry](store.TBots)
 
 func vaultDB() (*store.DB, error) { return store.Open(config.DataPath()) }
 
-// bot_tokens.json до переезда: токены, ещё лежащие в нём, — сначала в
-// диспетчер учётных данных (в базе секретов нет); не записался хоть один —
-// перенос откладывается, файл остаётся как был. Токен в самом файле — только
-// у записей времён до диспетчера (сборки с ним клали туда и новые токены):
-// если в диспетчере у бота уже есть токен, он новее — остаётся он.
-func init() {
-	// откат: сведения о ботах — из базы (токены старая сборка с
-	// диспетчером берёт из него же), повторный перенос — файл главнее
-	base := store.Legacy{File: "bot_tokens.json", Import: importVault}
-	base.Replace = store.Replacing(importVault, []string{store.TBots}, nil)
-	base.Export = store.ExportDocs(store.TBots)
-	store.RegisterLegacy(base)
-}
-
-func importVault(ctx context.Context, tx *sql.Tx, path string) (int, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return 0, err
-	}
-	if strings.TrimSpace(string(raw)) == "" {
-		return 0, nil
-	}
-	m := map[string]*BotEntry{}
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return 0, fmt.Errorf("%w: %v", store.ErrCorrupt, err)
-	}
-	moved := false
-	err = lock.With(ctx, vaultLockPath(), vaultLockWait, func() error {
-		for key, e := range m {
-			if e == nil || e.Token == "" {
-				continue
-			}
-			if _, ok := vaultToken(key); !ok {
-				if err := credSet(botCredTarget(key), e.Token); err != nil {
-					return fmt.Errorf("%w: токен @%s не записался в диспетчер: %v", store.ErrRetry, key, err)
-				}
-			}
-			e.Token, moved = "", true
-		}
-		return nil
-	})
-	if lock.IsBusy(err) {
-		err = fmt.Errorf("%w: %v", store.ErrRetry, err)
-	}
-	if err != nil {
-		return 0, err
-	}
-	for key, e := range m {
-		if e == nil {
-			continue
-		}
-		if _, err := botsTab.Insert(ctx, tx, key, e); err != nil {
-			return 0, err
-		}
-	}
-	if moved {
-		// файл отложат как .migrated — токенов в нём оставаться не должно:
-		// все уже в диспетчере
-		clean, err := json.MarshalIndent(m, "", "  ")
-		if err != nil {
-			return 0, err
-		}
-		if err := fsx.WriteFile(path, clean, 0o600); err != nil {
-			return 0, fmt.Errorf("%w: не вычистить токены из %s: %v", store.ErrRetry, filepath.Base(path), err)
-		}
-	}
-	return len(m), nil
-}
-
 // vaultLockPath — лок «прочитать токен в диспетчере → записать» между
-// процессами (перенос и сохранение токена). Записи диспетчера общие для
+// процессами (сохранение токена). Записи диспетчера общие для
 // всех профилей и установок этого пользователя Windows, поэтому и лок — в
 // его каталоге, а не в data/ профиля. Под ним — только диспетчер, без
-// транзакций базы: перенос берёт его внутри своей транзакции.
+// транзакций базы.
 func vaultLockPath() string {
 	dir, err := os.UserCacheDir() // %LocalAppData%
 	if err != nil {
@@ -516,9 +446,7 @@ func editBot(key string, fn func(e *BotEntry) *BotEntry) error {
 		if next == nil {
 			return nil
 		}
-		cp := *next
-		cp.Token = "" // секрет — только в диспетчере
-		return botsTab.Put(ctx, tx, key, &cp)
+		return botsTab.Put(ctx, tx, key, next)
 	})
 }
 

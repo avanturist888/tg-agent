@@ -2,21 +2,15 @@ package tgc
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"tgagent/internal/omap"
 )
 
 func TestTranscriptCacheKeepsEngine(t *testing.T) {
-	dir := t.TempDir()
-	// старая запись (transcripts.json до переезда на state.db) — просто
-	// текст, это была расшифровка Telegram
-	if err := os.WriteFile(filepath.Join(dir, "transcripts.json"), []byte(`{"chat:1": "старый текст"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cache := TranscriptCache{Dir: dir}
+	// старая запись — расшифровка Telegram без проверки языка
+	cache := TranscriptCache{Dir: t.TempDir()}
+	cache.Put("chat:1", Transcript{Text: "старый текст", Engine: EngineTelegram})
 	if got, ok := cache.Get("chat:1"); !ok || got.Text != "старый текст" || got.Engine != EngineTelegram {
 		t.Fatalf("старая запись: %+v %v", got, ok)
 	}

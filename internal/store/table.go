@@ -110,21 +110,6 @@ func (t Table[V]) put(ctx context.Context, q Querier, key, body string) error {
 	return err
 }
 
-// Insert — добавить запись, если такой ещё нет (перенос старых файлов:
-// база главнее). false — запись уже была.
-func (t Table[V]) Insert(ctx context.Context, q Querier, key string, v V) (bool, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return false, err
-	}
-	r, err := q.ExecContext(ctx, "INSERT OR IGNORE INTO "+t.name+"(key, body) VALUES(?, ?)", key, string(b))
-	if err != nil {
-		return false, err
-	}
-	n, _ := r.RowsAffected()
-	return n > 0, nil
-}
-
 // Delete — убрать запись.
 func (t Table[V]) Delete(ctx context.Context, q Querier, key string) error {
 	_, err := q.ExecContext(ctx, "DELETE FROM "+t.name+" WHERE key = ?", key)

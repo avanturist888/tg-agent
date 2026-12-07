@@ -13,7 +13,6 @@ import (
 	"tgagent/internal/config"
 	"tgagent/internal/omap"
 	"tgagent/internal/outbox"
-	"tgagent/internal/store"
 )
 
 // Решение владельца (кнопка черновика) сдвигает записанное смещение только
@@ -188,26 +187,6 @@ func TestAccessRetold(t *testing.T) {
 	}
 }
 
-// Пока перенос старых файлов ждёт (нет отметки tg cutover), решение
-// владельца не разбирается — сбой, а не «черновик не найден».
-func TestDecisionWaitsLegacy(t *testing.T) {
-	s := watchEnv(t)
-	s.ApprovalChatID = 1
-	store.RequireCutover = true
-	t.Cleanup(func() { store.RequireCutover = false })
-	if err := os.MkdirAll(s.DataDir(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(s.DataDir(), "outbox.json"), []byte(`[{"id": "old", "status": "pending"}]`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	q := &bot.CallbackQuery{ID: "q", Data: "d:old:ok"}
-	q.From.ID = 1
-	if err := HandleCallback(context.Background(), s, q); !isRetry(err) {
-		t.Fatalf("решение при ждущем переносе: %v", err)
-	}
-}
-
 // Итог не показался в карточке (Bot API не ответил) — Told не ставится, и
 // повтор доводит только карточку: агенту второй раз не пишет.
 func TestAccessTellPartial(t *testing.T) {
@@ -322,61 +301,26 @@ func TestAccessCardPublisherDiedSaid(t *testing.T) {
 	}
 }
 
-func TestSendDueLoopWaitsForLegacy(t *testing.T) {
+// R1 P1 (TG-5): при повреждённой state.db Pump не должен читать offset=0
+// и вызывать getUpdates (иначе нажатие владельца может примениться повторно).
+func TestPumpSkipsGetUpdatesWhenStateDBCorrupt(t *testing.T) {
 	s := watchEnv(t)
-	old := store.RequireCutover
-	store.RequireCutover = true
-	t.Cleanup(func() { store.RequireCutover = old })
-	if err := os.MkdirAll(s.DataDir(), 0700); err != nil {
+	if err := os.MkdirAll(s.DataDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(s.DataDir(), "outbox.json"), []byte(`[]`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(s.DataDir(), "state.db"), []byte("not a sqlite database"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-	defer cancel()
+	old := getUpdates
 	calls := 0
-	started := time.Now()
-	err := SendDueLoop(ctx, func() (*config.Settings, error) { calls++; return s, nil })
-	if !errors.Is(err, context.DeadlineExceeded) || calls != 1 || time.Since(started) < 100*time.Millisecond {
-		t.Fatalf("pending import: err %v, loader calls %d, elapsed %s", err, calls, time.Since(started))
-	}
-}
-
-func TestSendDueLoopResumesLegacy(t *testing.T) {
-	s := watchEnv(t)
-	old := store.RequireCutover
-	store.RequireCutover = true
-	t.Cleanup(func() { store.RequireCutover = old })
-	if err := os.MkdirAll(s.DataDir(), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(s.DataDir(), "outbox.json"), []byte(`[]`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	calls := 0
-	err := SendDueLoop(ctx, func() (*config.Settings, error) {
+	getUpdates = func(context.Context, *config.Settings, int64, int) ([]bot.Update, error) {
 		calls++
-		if calls == 2 {
-			if err := store.MarkCutover(s.DataDir(), "test"); err != nil {
-				return nil, err
-			}
-		}
-		return s, nil
-	})
-	if err != nil || calls != 2 {
-		t.Fatalf("resume import: err %v, loader calls %d", err, calls)
+		return nil, nil
 	}
-	db, err := stateDB(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if db.LegacyPending() {
-		t.Fatal("import still pending after cutover")
-	}
-	if _, err := os.Stat(filepath.Join(s.DataDir(), "outbox.json.migrated")); err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() { getUpdates = old })
+
+	Pump(context.Background(), s, time.Now().Add(time.Second), nil)
+	if calls != 0 {
+		t.Fatalf("Pump вызвал getUpdates %d раз при повреждённой state.db", calls)
 	}
 }

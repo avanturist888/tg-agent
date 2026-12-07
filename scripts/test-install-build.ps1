@@ -40,7 +40,7 @@ try {
     $localRoot = Split-Path -Parent $PSScriptRoot
     $baseline.root = $localRoot
     $baseline.files = @($names | ForEach-Object {
-        # An intentionally changed existence state fails before task APIs/cutover.
+        # An intentionally changed existence state fails before task APIs.
         @{name=$_; present=(!(Test-Path -LiteralPath (Join-Path $localRoot "bin/$_") -PathType Leaf)); sha256='wrong'}
     })
     $baseline | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath $baselinePath

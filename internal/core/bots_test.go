@@ -13,7 +13,6 @@ import (
 
 	"tgagent/internal/config"
 	"tgagent/internal/outbox"
-	"tgagent/internal/store"
 	"tgagent/internal/tgc"
 	"tgagent/internal/wincred"
 )
@@ -95,45 +94,6 @@ func vaultBodies(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return out
-}
-
-func TestVaultKeepsTokensOutOfFile(t *testing.T) {
-	botTestEnv(t)
-	// старая запись с токеном в файле (до переезда на state.db) уходит в
-	// диспетчер, в базу — только сведения о боте
-	legacy := filepath.Join(config.DataPath(), "bot_tokens.json")
-	os.WriteFile(legacy, []byte(`{"old_bot":{"username":"@old_bot","bot_id":"1","token":"`+liveTok+`"}}`), 0o600)
-	if tok, ok := VaultToken("@old_bot"); !ok || tok != liveTok {
-		t.Fatalf("после переезда: %q %v", tok, ok)
-	}
-	if vaultBodies(t) == "" || strings.Contains(vaultBodies(t), "AAH") {
-		t.Fatalf("сведения о ботах в базе: %q", vaultBodies(t))
-	}
-	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
-		t.Fatalf("старый файл с токеном не отложен: %v", err)
-	}
-	// и в отложенной копии токена нет: он уже в диспетчере
-	if raw, err := os.ReadFile(legacy + ".migrated"); err != nil || strings.Contains(string(raw), "AAH") ||
-		!strings.Contains(string(raw), "old_bot") {
-		t.Fatalf("отложенная копия: %v %s", err, raw)
-	}
-}
-
-// Токен в старом файле — времён до диспетчера: если в диспетчере у бота
-// уже есть токен (выпущен позже), перенос его не заменяет.
-func TestVaultImportKeepsNewerToken(t *testing.T) {
-	botTestEnv(t)
-	if err := credSet(botCredTarget("old_bot"), newTok); err != nil {
-		t.Fatal(err)
-	}
-	legacy := filepath.Join(config.DataPath(), "bot_tokens.json")
-	os.WriteFile(legacy, []byte(`{"old_bot":{"username":"@old_bot","bot_id":"1","token":"`+liveTok+`"}}`), 0o600)
-	if tok, ok := VaultToken("@old_bot"); !ok || tok != newTok {
-		t.Fatalf("токен после переноса: ok %v, новый %v", ok, tok == newTok)
-	}
-	if raw, err := os.ReadFile(legacy + ".migrated"); err != nil || strings.Contains(string(raw), "AAH") {
-		t.Fatalf("отложенная копия: %v", err)
-	}
 }
 
 func TestRunBotOpRevoke(t *testing.T) {
@@ -249,34 +209,5 @@ func TestDraftBotOpChecks(t *testing.T) {
 	ro := &config.Settings{Chats: map[string]config.ChatRule{"bf": {Alias: "bf", Peer: "@BotFather", Read: true}}, ChatOrder: []string{"bf"}}
 	if _, err := botFatherRule(ro); err == nil {
 		t.Error("BotFather без отправки принят")
-	}
-}
-
-// Пустой bot_tokens.json при повторном переносе (после tg rollback) —
-// испорченный: сведения о ботах в базе остаются.
-func TestVaultReimportEmptyKeepsBots(t *testing.T) {
-	botTestEnv(t)
-	dir := config.DataPath()
-	legacy := filepath.Join(dir, "bot_tokens.json")
-	os.WriteFile(legacy, []byte(`{"old_bot":{"username":"@old_bot","bot_id":"1","token":"`+liveTok+`"}}`), 0o600)
-	if _, ok := VaultToken("@old_bot"); !ok {
-		t.Fatal("не перенесён")
-	}
-	if _, err := store.ExportLegacy(dir); err != nil {
-		t.Fatal(err)
-	}
-	os.WriteFile(legacy, nil, 0o600)
-	if err := store.ClearRollback(dir); err != nil {
-		t.Fatal(err)
-	}
-	db, err := store.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.ImportLegacy(); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := VaultToken("@old_bot"); !ok {
-		t.Fatal("сведения о боте стёрты пустым файлом")
 	}
 }

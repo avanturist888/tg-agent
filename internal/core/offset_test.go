@@ -1,24 +1,28 @@
 package core
 
 import (
-	"os"
-	"path/filepath"
+	"context"
 	"testing"
 
 	"tgagent/internal/config"
+	"tgagent/internal/store"
 )
 
 func TestOffsetFollowsBot(t *testing.T) {
 	old := config.Root
 	config.Root = t.TempDir()
 	t.Cleanup(func() { config.Root = old })
-	os.MkdirAll(config.DataPath(), 0o700)
 	first := &config.Settings{BotToken: "111:aaa"}
 	second := &config.Settings{BotToken: "222:bbb"}
 
 	// старая запись без id бота: служба при старте подписывает её текущим ботом
-	// (bot_offset.json до переезда на state.db)
-	os.WriteFile(filepath.Join(config.DataPath(), "bot_offset.json"), []byte(`{"offset": 900}`), 0o600)
+	db, err := stateDB(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutKV(context.Background(), db.Q(), store.KeyBotOffset, botOffset{Offset: 900}); err != nil {
+		t.Fatal(err)
+	}
 	tagOffset(first)
 	if got := readOffset(first); got != 900 {
 		t.Fatalf("тот же бот: смещение %d", got)

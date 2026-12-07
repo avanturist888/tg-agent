@@ -2,8 +2,6 @@ package outbox
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -12,16 +10,19 @@ import (
 
 func TestExtraFieldsKeptAndScheduled(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "outbox.json") // установка до переезда на state.db
-	os.WriteFile(path, []byte(`[{"future_field": {"x": 1}, "id": "a", "chat": "c", "text": "t", "reply_to": null,
-	  "created_at": "2026-01-01T00:00:00+00:00", "expires_at": "2099-01-01T00:00:00+00:00", "status": "pending",
-	  "files": [], "history": []}]`), 0o600)
-	o := New(dir)
-	if _, err := o.Approve("a", "x"); err != nil {
-		t.Fatal(err)
-	}
 	db, err := store.Open(dir)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// черновик с полем, которого эта сборка не знает (записала другая версия)
+	if _, err := db.Q().Exec(`INSERT INTO drafts(id, status, expires, body) VALUES('a', 'pending', ?, ?)`,
+		unixOf("2099-01-01T00:00:00Z"), `{"future_field": {"x": 1}, "id": "a", "chat": "c", "text": "t", "reply_to": null,
+	  "created_at": "2026-01-01T00:00:00+00:00", "expires_at": "2099-01-01T00:00:00+00:00", "status": "pending",
+	  "files": [], "history": []}`); err != nil {
+		t.Fatal(err)
+	}
+	o := New(dir)
+	if _, err := o.Approve("a", "x"); err != nil {
 		t.Fatal(err)
 	}
 	var raw string

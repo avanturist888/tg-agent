@@ -15,7 +15,7 @@ import (
 )
 
 // A test that omits watchEnv must still never open the installed profile.
-// In particular, opening state.db can move all of its legacy JSON files.
+// In particular, opening state.db would create or migrate its database.
 // Live tests use the installation deliberately and have a separate build tag.
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "tg-agent-core-test-")
@@ -91,7 +91,7 @@ func TestUnitTestsDoNotOpenInheritedInstallation(t *testing.T) {
 		if err != nil || string(got) != string(want) {
 			t.Fatalf("inherited installation changed: %s: %v", path, err)
 		}
-		for _, unexpected := range []string{path + ".migrated", filepath.Join(filepath.Dir(path), "state.db")} {
+		for _, unexpected := range []string{filepath.Join(filepath.Dir(path), "state.db")} {
 			if _, err := os.Stat(unexpected); !os.IsNotExist(err) {
 				t.Fatalf("test opened inherited installation: %s (%v)", unexpected, err)
 			}

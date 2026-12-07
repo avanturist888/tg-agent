@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"tgagent/internal/accounts"
@@ -119,10 +118,6 @@ func isDecision(u bot.Update) bool {
 		return false
 	}
 	_, data := config.SplitCallback(u.CallbackQuery.Data)
-	return isDecisionData(data)
-}
-
-func isDecisionData(data string) bool {
 	return strings.HasPrefix(data, "d:") || strings.HasPrefix(data, "a:") || data == upstreamAck
 }
 
@@ -791,10 +786,6 @@ func deliver(ctx context.Context, s *config.Settings, draftID, by string) string
 	case errors.Is(err, outbox.ErrSending):
 		_ = audit.Log(s.AuditPath(), "send_already_running", "draft_id", draftID, "by", by)
 		return ""
-	case errors.Is(err, outbox.ErrLegacyPending):
-		// одобренное дошлёт уборка (recoverApproved), когда перенос ляжет
-		_ = audit.Log(s.AuditPath(), "send_waits_legacy", "draft_id", draftID, "by", by)
-		return ""
 	case err != nil:
 		// без захвата отправлять нельзя: другой процесс мог бы отправить тот же
 		// черновик; сбой виден, повтор — tg_send_draft
@@ -941,12 +932,6 @@ func HandleCallback(ctx context.Context, s *config.Settings, q *bot.CallbackQuer
 	}()
 	data := q.Data
 	acct, rest := config.SplitCallback(data)
-	if isDecisionData(rest) {
-		if why := stateWaiting(s); why != "" {
-			// перенос ждёт — решать не по чему (сюда — и через op callback)
-			return retryable{fmt.Errorf("состояние ещё не перенесено в базу: %s", why)}
-		}
-	}
 	// «@work|…» — кнопка аккаунта work под общим ботом: проверяем владельца
 	// и передаём его службе
 	if acct != "" && !config.IsOwnAccount(acct) {
@@ -1411,14 +1396,6 @@ func SendDueLoop(ctx context.Context, loader func() (*config.Settings, error)) e
 		if err != nil {
 			return err
 		}
-		db, err := stateDB(s)
-		if err != nil {
-			return err
-		}
-		if err := db.ImportLegacy(); err != nil || stateWaiting(s) != "" {
-			sleepCtx(ctx, time.Second)
-			continue
-		}
 		next, err := outbox.New(s.DataDir()).NextDue()
 		if err != nil {
 			return err
@@ -1438,12 +1415,24 @@ func SendDueLoop(ctx context.Context, loader func() (*config.Settings, error)) e
 
 // ── разбор апдейтов ──────────────────────────────────────────────────────
 
+// getUpdates — опрос апдейтов Bot API (тесты подменяют).
+var getUpdates = bot.GetUpdates
+
 // Pump качает апдейты, пока не истечёт время или не сработает stop.
 // Вызывается только тем, кто держит лок на getUpdates. Попутно отправляет
 // запланированные черновики, чьё время пришло.
 func Pump(ctx context.Context, s *config.Settings, until time.Time, stop func() bool) {
 	if s.SharedBot {
 		return // апдейты общего бота — забота основной службы
+	}
+	if _, err := stateDB(s); err != nil {
+		// Нельзя опрашивать Bot API, если state.db не открылась: offset=0 и
+		// потеря записи смещения позволили бы повторно применить нажатие владельца.
+		_ = audit.Log(s.AuditPath(), "poll_failed", "error", err.Error())
+		if rem := time.Until(until); rem > 0 {
+			sleepCtx(ctx, min(5*time.Second, rem))
+		}
+		return
 	}
 	offset := readOffset(s)
 	for time.Now().Before(until) {
@@ -1456,16 +1445,6 @@ func Pump(ctx context.Context, s *config.Settings, until time.Time, stop func() 
 		if !inService() {
 			SendDue(ctx, s)
 		}
-		if why := stateWaiting(s); why != "" {
-			// перенос старых файлов ждёт: нажатия не забираем — Telegram
-			// хранит их, разберём, когда всё ляжет в базу
-			if !waitLogged.Swap(true) {
-				_ = audit.Log(s.AuditPath(), "bot_updates_waiting", "reason", why)
-			}
-			sleepCtx(ctx, retryPauseUpdate)
-			continue
-		}
-		waitLogged.Store(false)
 		window := int(time.Until(until).Seconds())
 		window = max(1, min(pollTimeout, window))
 		// ближайшая автоотправка — не ждём дольше неё (в службе этим занимается RunAutoSend)
@@ -1474,7 +1453,7 @@ func Pump(ctx context.Context, s *config.Settings, until time.Time, stop func() 
 				window = max(1, min(window, int(time.Until(*next).Seconds())+1))
 			}
 		}
-		updates, err := bot.GetUpdates(ctx, s, offset, window)
+		updates, err := getUpdates(ctx, s, offset, window)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -1489,8 +1468,6 @@ func Pump(ctx context.Context, s *config.Settings, until time.Time, stop func() 
 		}
 	}
 }
-
-var waitLogged atomic.Bool // «апдейты ждут переноса» — в аудит раз
 
 // retryPauseUpdate — пауза перед повторным разбором решения, которое не
 // принялось из-за сбоя (тесты сокращают).

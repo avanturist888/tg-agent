@@ -4,9 +4,7 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Artifacts = (Resolve-Path -LiteralPath $Artifacts).Path
 $TaskName = 'tg-agent'
-$savedTGHome, $savedTGProfile = $env:TG_AGENT_HOME, $env:TG_PROFILE
 $installLock = $null
-$stageDir = $null
 function Assert-PlainPath([string]$Path) {
     $itemPath = [IO.Path]::GetFullPath($Path)
     while ($itemPath) {
@@ -80,27 +78,14 @@ try {
     Assert-PlainPath $lockPath
     $installLock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     Assert-InstallationBaseline $BaselinePath
-    # Remember active owned services before any files or cutover markers change.
+    # Remember active owned services before any files change.
     $tasks = @(Get-ScheduledTask -ErrorAction Stop |
         Where-Object { $_.TaskName -eq $TaskName -or $_.TaskName -like "$TaskName-*" } |
         Where-Object { $_.TaskName -ne 'tg-agent-approvals' } |
         Where-Object { @($_.Actions | Where-Object { $_.Execute -eq (Join-Path $Root 'bin\tgw.exe') }).Count -gt 0 } |
         Where-Object { $_.State -eq 'Running' })
     $build = $manifest.build
-    $names = @('tg', 'tgw', 'tgstt')
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-ffff'
-    $stageDir = Join-Path $Root ('bin/install-stage-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $stageDir | Out-Null
-    foreach ($name in $names) {
-        $staged = Join-Path $stageDir "$name.new.exe"
-        Copy-Item -LiteralPath (Join-Path $Artifacts "$name.exe") -Destination $staged
-        $wanted = @($files | Where-Object { $_.name -eq "$name.exe" })[0].sha256
-        if ((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash -ne $wanted) { throw "Staged hash mismatch: $name" }
-    }
-    $env:TG_AGENT_HOME = $Root
-    $env:TG_PROFILE = ''
-    & (Join-Path $stageDir 'tg.new.exe') cutover --revoke
-    if ($LASTEXITCODE -ne 0) { throw 'Отметка обновления не снялась — сборку не ввожу.' }
     $changed = @()
     try {
         foreach ($f in $files) {
@@ -113,7 +98,7 @@ try {
             if ((Get-FileHash -LiteralPath $cur -Algorithm SHA256).Hash -ne $f.sha256) { throw "Installed hash mismatch: $($f.name)" }
         }
     } catch {
-        # No migration has started. Restore the previous executable/library set.
+        # Restore the previous executable/library set.
         $failure = $_
         $restoreErrors = @()
         [array]::Reverse($changed)
@@ -137,14 +122,6 @@ try {
             Where-Object { $_.CommandLine -match 'tgw?(\.old[-0-9]*)?\.exe"?\s+(serve|approvals)' } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     }
-    # состояние сборки до 12.11.2026 (JSON-файлы в data/) переносится в
-    # state.db, только когда её процессов не осталось: tg cutover дожидается
-    # их (вызовы инструментов, CLI) или завершает (окно управления) и ставит
-    # отметку. Состояние уже в базе — он сразу выходит.
-    & bin\tg.exe cutover
-    if ($LASTEXITCODE -ne 0) {
-        throw "Cutover failed; services remain stopped. Previous binaries are bin\*.old-$stamp.*. Do not restore them after migration without tg rollback."
-    }
     $startErrors = @()
     if ($tasks.Count -gt 0) {
         foreach ($t in $tasks) {
@@ -159,17 +136,6 @@ try {
     if ($startErrors.Count) { throw ("Service restart failed:`n" + ($startErrors -join "`n")) }
     Write-Host "Файлы установлены: $(Join-Path $Root 'bin'), сборка $build; прежние файлы: *.old-$stamp.*"
 } finally {
-    $env:TG_AGENT_HOME = $savedTGHome
-    $env:TG_PROFILE = $savedTGProfile
-    if ($stageDir) {
-        try {
-            foreach ($name in @('tg', 'tgw', 'tgstt')) {
-                $staged = Join-Path $stageDir "$name.new.exe"
-                if ([IO.File]::Exists($staged)) { [IO.File]::Delete($staged) }
-            }
-            if ([IO.Directory]::Exists($stageDir)) { [IO.Directory]::Delete($stageDir) }
-        } catch { Write-Warning "Staging cleanup failed; retained $stageDir : $($_.Exception.Message)" }
-    }
     if ($installLock) { $installLock.Dispose() }
     Pop-Location
 }
