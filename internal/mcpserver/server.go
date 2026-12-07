@@ -527,6 +527,13 @@ send=true — с отправкой. Ждать решение — tg_wait_acces
 			})
 		})
 
+	mcp.AddTool(server, &mcp.Tool{Name: "tg_list_subscriptions", Annotations: readOnly, Description: `Подписки этой сессии (только чтение, ничего не меняет): chat, topic, фильтры from/text, first, место в очереди, after_id. Чужие подписки и адреса доставки не показываются.`},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			return run(ctx, time.Minute, func(ctx context.Context, s *config.Settings) (*omap.Map, error) {
+				return core.ListSubscriptions(ctx, s)
+			})
+		})
+
 	mcp.AddTool(server, &mcp.Tool{Name: "tg_read_chat", Annotations: readOnly, Description: `Прочитать сообщения чата в хронологическом порядке (не помечает прочитанным). При открытом [public_channels] можно передать "@username" любого публичного канала (только чтение, scope=public_channel).
 Включает reply_to_message, mentions, forwarded_from, topic (форумы), todo/todo_action (checklist) и авто-расшифровку голосовых/кружков (дожать — tg_transcribe).`},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in readChatIn) (*mcp.CallToolResult, any, error) {

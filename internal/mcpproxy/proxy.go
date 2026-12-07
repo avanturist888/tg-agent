@@ -218,6 +218,10 @@ func (p *proxy) handler(name string) mcp.ToolHandler {
 		if !errors.Is(err, svc.Unavailable) {
 			return mcpserver.Failed(err), nil
 		}
+		if name == "tg_list_subscriptions" {
+			// Строго read-only: не запускать холодный tg tool-call, который открыл бы/мигрировал state.db.
+			return mcpserver.Failed(errors.New("Служба tg-agent не запущена — подписки сейчас недоступны.")), nil
+		}
 		// службы нет — свежий exe на месте
 		if len(args) == 0 {
 			args = json.RawMessage("{}")

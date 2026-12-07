@@ -13,8 +13,8 @@ package mcpserver
 //   - инструменты с account (папки, запросы доступа) — по нему;
 //   - черновики и запросы доступа по id — сначала у себя, при not_found — у
 //     остальных: id уникальны и так;
-//   - tg_list_chats, tg_list_drafts и tg_unsubscribe без чата — у всех, ответ
-//     по аккаунтам.
+//   - tg_list_chats, tg_list_drafts, tg_list_subscriptions и tg_unsubscribe
+//     без чата — у всех, ответ по аккаунтам.
 //
 // Пока аккаунт один, маршрутизации нет вовсе. Агентам из контейнеров (HTTP)
 // она не положена: у них свой урезанный список одного аккаунта.
@@ -22,6 +22,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -32,6 +33,7 @@ import (
 	"tgagent/internal/core"
 	"tgagent/internal/inbox"
 	"tgagent/internal/omap"
+	"tgagent/internal/svc"
 )
 
 type noRouteKey struct{}
@@ -60,7 +62,7 @@ var (
 	accountTools = set("tg_list_folders", "tg_folder_chats", "tg_request_access", "tg_unfiled_chats",
 		"tg_move_chat", "tg_archive_chat", "tg_create_folder", "tg_edit_folder", "tg_delete_folder", "tg_search_public", "tg_stickers")
 	idTools    = set("tg_wait_approval", "tg_send_draft", "tg_cancel_draft", "tg_wait_access")
-	everyTools = set("tg_list_chats", "tg_list_drafts")
+	everyTools = set("tg_list_chats", "tg_list_drafts", "tg_list_subscriptions")
 )
 
 func set(names ...string) map[string]bool {
@@ -136,18 +138,26 @@ func route(next mcp.MethodHandler) mcp.MethodHandler {
 					"(alias в списке уже так и записан); alias, который есть только у одного аккаунта, работает и без него."
 			case "tg_list_drafts":
 				hint = "Черновики сгруппированы по аккаунтам. Фильтр status действует для каждого аккаунта; аргумента chat нет."
+			case "tg_list_subscriptions":
+				hint = "Подписки этой сессии сгруппированы по аккаунтам."
 			}
-			failed := false
+			failed, okCount := false, 0
 			for _, p := range parts {
 				if _, ok := p.Get("error"); ok {
 					failed = true
+				} else {
+					okCount++
 				}
 			}
 			if failed {
 				hint += " Есть ошибки: проверь error/message нужного аккаунта."
 			}
 			out := text(omap.Pretty(omap.New().Set("accounts", parts).Set("hint", hint)))
-			out.IsError = failed
+			if name == "tg_list_subscriptions" {
+				out.IsError = okCount == 0
+			} else {
+				out.IsError = failed
+			}
 			return out, nil
 		}
 		return local()
@@ -225,7 +235,17 @@ func others() []string {
 // forward — вызвать инструмент в службе аккаунта acct.
 func forward(ctx context.Context, acct, name string, raw json.RawMessage) *mcp.CallToolResult {
 	var res mcp.CallToolResult
-	err := accounts.Call(ctx, acct, "tool", forwardArgs{Name: name, Args: raw, Agent: core.AgentOf(ctx), Local: true}, &res)
+	args := forwardArgs{Name: name, Args: raw, Agent: core.AgentOf(ctx), Local: true}
+	var err error
+	if name == "tg_list_subscriptions" {
+		// Строго read-only: не запускать холодный `tg op`, который открыл бы и мигрировал state.db.
+		err = accounts.Service(ctx, acct, "tool", args, &res)
+		if errors.Is(err, svc.Unavailable) {
+			return Failed(fmt.Errorf("аккаунт %s: служба не запущена — подписки этого аккаунта сейчас недоступны", acct))
+		}
+	} else {
+		err = accounts.Call(ctx, acct, "tool", args, &res)
+	}
 	if err != nil {
 		return Failed(fmt.Errorf("аккаунт %s: %w", acct, err))
 	}

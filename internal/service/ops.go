@@ -154,10 +154,13 @@ func init() {
 			if err != nil {
 				return nil, &core.Bad{Msg: "аргументы: " + err.Error()}
 			}
+			readOnly := a.Name == "tg_list_subscriptions"
 			if a.Agent == nil && len(a.Meta) > 0 {
-				if s, err := config.Load(); err == nil {
-					a.Agent = core.AgentFromMeta(ctx, s, a.Meta)
+				var s *config.Settings
+				if !readOnly {
+					s, _ = config.Load()
 				}
+				a.Agent = core.AgentFromMeta(ctx, s, a.Meta)
 				if a.Agent == nil {
 					reason := "codex"
 					if inbox.Antigravity(a.Meta) {
@@ -166,13 +169,15 @@ func init() {
 					ctx = core.WithNoAgentReason(ctx, reason)
 				}
 			} else if a.Agent == nil && a.PiSession != "" {
-				if s, err := config.Load(); err == nil {
-					a.Agent = core.AgentFromPi(ctx, s, a.PiSession)
+				var s *config.Settings
+				if !readOnly {
+					s, _ = config.Load()
 				}
+				a.Agent = core.AgentFromPi(ctx, s, a.PiSession)
 				if a.Agent == nil {
 					ctx = core.WithNoAgentReason(ctx, "pi")
 				}
-			} else if a.Agent != nil && a.Agent.Codex() {
+			} else if a.Agent != nil && a.Agent.Codex() && !readOnly {
 				// вызов передала служба другого аккаунта: тред жив и здесь
 				if s, err := config.Load(); err == nil {
 					_ = core.Hello(s, *a.Agent)
@@ -405,6 +410,12 @@ func DoBuild(ctx context.Context, name string, args, out any) (string, error) {
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return "", err
+	}
+	if name == "tool" {
+		if ta, derr := decode[ToolArgs](raw); derr == nil && ta.Name == "tg_list_subscriptions" {
+			// Строго read-only: при остановленной службе не открывать и не мигрировать state.db локально.
+			return "", &core.Bad{Msg: "Служба tg-agent не запущена — подписки сейчас недоступны."}
+		}
 	}
 	res, err := o.fn(ctx, raw)
 	if err != nil {

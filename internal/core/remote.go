@@ -190,6 +190,39 @@ func UnsubscribeRemote(s *config.Settings, env, chat string) (*omap.Map, error) 
 	return omap.New().Set("env", envCfg.Name).Set("unsubscribed", off), nil
 }
 
+// listRemoteSubs — включённые подписки окружения env на видимые s чаты
+// (tg_list_subscriptions агента из контейнера; тот же охват, что у
+// UnsubscribeRemote). Тред шлюза и кто подписал — не для агента.
+func listRemoteSubs(ctx context.Context, s *config.Settings, env string) (*omap.Map, error) {
+	db, err := stateDB(s)
+	if err != nil {
+		return nil, err
+	}
+	subs, err := remoteTab.All(ctx, db.Q())
+	if err != nil {
+		logEvent(s, "list_subscriptions_failed", "error", err.Error())
+		return nil, fmt.Errorf("не удалось прочитать список подписок окружения из state.db")
+	}
+	keys := make([]string, 0, len(subs))
+	for k := range subs {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	rows := []*omap.Map{}
+	for _, k := range keys {
+		sub := subs[k]
+		if sub == nil || !sub.On || !strings.EqualFold(sub.Env, env) {
+			continue
+		}
+		if rule, ok := s.Chats[sub.Chat]; !ok || !rule.Read {
+			continue
+		}
+		rows = append(rows, omap.New().Set("chat", s.Ref(sub.Chat)).Set("filter", "весь чат").
+			Set("after_id", sub.After).Set("since", audit.FormatTime(sub.Since)))
+	}
+	return subsAnswer(rows), nil
+}
+
 // RemoteSubs — треды шлюза и подписки (для CLI).
 func RemoteSubs(s *config.Settings) []*omap.Map {
 	subs := loadRemote(s)

@@ -180,6 +180,31 @@ func TestDraftListValidationRemainsAnErrorAcrossAccounts(t *testing.T) {
 	}
 }
 
+func TestListSubscriptionsAcrossAccounts(t *testing.T) {
+	f := routeEnv(t)
+	agent := &inbox.Addr{Session: "s1", Socket: "pipe", Token: "tok"}
+	res, err := CallTool(core.WithAgent(context.Background(), agent), "tg_list_subscriptions", json.RawMessage(`{}`))
+	if err != nil || res.IsError {
+		t.Fatalf("список подписок: %v, %+v", err, res)
+	}
+	var body struct {
+		Accounts []map[string]any `json:"accounts"`
+		Hint     string           `json:"hint"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Accounts) != 2 || body.Accounts[0]["account"] != "main" || body.Accounts[0]["subscriptions"] == nil ||
+		body.Accounts[1]["tool"] != "tg_list_subscriptions" || !strings.Contains(body.Hint, "Подписки этой сессии") {
+		t.Fatalf("по аккаунтам: %+v", body)
+	}
+	// службе work — та же сессия: она покажет только её подписки
+	calls := f.got()
+	if len(calls) != 1 || calls[0].Agent == nil || calls[0].Agent.Session != "s1" || !calls[0].Local {
+		t.Fatalf("передача: %+v", calls)
+	}
+}
+
 func TestDraftListSuccessHasDraftHint(t *testing.T) {
 	routeEnv(t)
 	res, err := CallTool(context.Background(), "tg_list_drafts", json.RawMessage(`{}`))
@@ -188,5 +213,59 @@ func TestDraftListSuccessHasDraftHint(t *testing.T) {
 	}
 	if !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "Черновики сгруппированы") {
 		t.Fatal("draft list has no draft-specific hint")
+	}
+}
+
+func TestListSubscriptionsPartialSuccessAndStoppedAccount(t *testing.T) {
+	// Создаём root с профилем work, но БЕЗ запущенной службы work.
+	root := t.TempDir()
+	oldRoot := config.Root
+	config.Root = root
+	t.Cleanup(func() { config.Root = oldRoot; _ = config.SetProfile("") })
+	if err := config.SetProfile(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	botEnv := filepath.Join(root, "no-bot.env")
+	env := "TG_API_ID=1\nTG_API_HASH=h\nTG_SEND_POLICY=human_approval\nTG_BOT_ENV_FILE=" + botEnv + "\n"
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte(env), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "config", "chats.toml"), []byte("[[chat]]\nalias = \"test\"\nid = 1\nread = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workDir := filepath.Join(root, "profiles", "work")
+	if err := os.MkdirAll(filepath.Join(workDir, "config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, ".env"), []byte("TG_API_ID=1\nTG_API_HASH=h\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	agent := &inbox.Addr{Session: "s1", Socket: "pipe", Token: "tok"}
+	res, err := CallTool(core.WithAgent(context.Background(), agent), "tg_list_subscriptions", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("при ответе main частичный успех должен иметь IsError=false: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "data", "state.db")); !os.IsNotExist(err) {
+		t.Fatalf("остановленный профиль work не должен открывать/создавать state.db, stat err=%v", err)
+	}
+	var body struct {
+		Accounts []map[string]any `json:"accounts"`
+		Hint     string           `json:"hint"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Accounts) != 2 || body.Accounts[0]["subscriptions"] == nil || body.Accounts[1]["error"] == nil {
+		t.Fatalf("ожидали main ok + work error: %+v", body)
+	}
+	if msg, _ := body.Accounts[1]["message"].(string); !strings.Contains(msg, "подписки этого аккаунта сейчас недоступны") {
+		t.Fatalf("ожидали сообщение о незапущенной службе work (accounts.Service), получили: %q", msg)
 	}
 }

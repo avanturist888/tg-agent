@@ -840,6 +840,86 @@ func Unsubscribe(ctx context.Context, s *config.Settings, chat string) (*omap.Ma
 	return omap.New().Set("unsubscribed", chat).Set("subscriptions", chats), nil
 }
 
+// ListSubscriptions — tg_list_subscriptions: подписки этой сессии. Только
+// чтение: курсоры, фильтры, очередь и владение сообщениями не меняются, Hello
+// не вызывается. Адресов доставки (канал сессии, токен, тред шлюза) и чужих
+// подписок в ответе нет.
+func ListSubscriptions(ctx context.Context, s *config.Settings) (*omap.Map, error) {
+	if s.Agent != nil {
+		if s.Agent.Env == "" {
+			return nil, &Bad{Msg: "У агента " + s.Agent.Name + " не задано окружение T3 (env в config/agents.toml)."}
+		}
+		return listRemoteSubs(ctx, s, s.Agent.Env)
+	}
+	a := agentFrom(ctx)
+	if a == nil {
+		return nil, &Bad{Msg: noInboxMsg(ctx)}
+	}
+	db, err := stateDB(s)
+	if err != nil {
+		return nil, err
+	}
+	subs, err := subsTab.All(ctx, db.Q())
+	if err != nil {
+		logEvent(s, "list_subscriptions_failed", "error", err.Error())
+		return nil, fmt.Errorf("не удалось прочитать список подписок из state.db")
+	}
+	subs = normSubs(subs)
+	rows := []*omap.Map{}
+	if sub := subs[a.Key()]; sub != nil {
+		for _, alias := range sortedChats(sub) {
+			rule, ok := s.Chats[alias]
+			if !ok || !rule.Read {
+				continue // чат убрали из списка или закрыли чтение
+			}
+			row := omap.New().Set("chat", s.Ref(alias))
+			if t := sub.Topics[alias]; t != 0 {
+				row.Set("topic", t)
+			}
+			if f := sub.Filters[alias]; f != nil {
+				if len(f.From) > 0 {
+					row.Set("from", f.From)
+				}
+				if len(f.Text) > 0 {
+					row.Set("text", f.Text)
+				}
+				if f.First {
+					row.Set("first", true)
+				}
+			}
+			row.Set("filter", filterLabel(sub, alias))
+			if rule.Send && s.SendPolicy != "disabled" {
+				if pos, n := queuePos(subs, alias, a.Key()); n > 1 {
+					row.Set("queue_position", pos).Set("queue_size", n)
+				}
+			}
+			row.Set("after_id", sub.Chats[alias]).Set("since", audit.FormatTime(joined(sub, alias)))
+			rows = append(rows, row)
+		}
+	}
+	return subsAnswer(rows), nil
+}
+
+// queuePos — место сессии key в очереди чата alias (с 1) и длина очереди.
+func queuePos(subs map[string]*subscription, alias, key string) (int, int) {
+	var keys []string
+	for k, sub := range subs {
+		if _, ok := sub.Chats[alias]; ok {
+			keys = append(keys, k)
+		}
+	}
+	queueOrder(subs, alias, keys)
+	return slices.Index(keys, key) + 1, len(keys)
+}
+
+func subsAnswer(rows []*omap.Map) *omap.Map {
+	out := omap.New().Set("subscriptions", rows)
+	if len(rows) == 0 {
+		out.Set("hint", "Подписок нет. Подписаться — tg_subscribe(chat).")
+	}
+	return out
+}
+
 // Hello — прослойка напоминает адрес канала своей сессии: после
 // возобновления он новый, а подписка та же.
 func Hello(s *config.Settings, a inbox.Addr) error {
