@@ -168,15 +168,219 @@ func writeOffset(s *config.Settings, offset int64) {
 	}
 }
 
-// Notify показывает черновик в боте; 0 — бот молчит.
+var (
+	sendDraftCard    = bot.SendDraftCard // тесты подменяют
+	refreshDraftCard = bot.RefreshCard   // тесты подменяют
+	scheduleLocal    = ScheduleLocal     // тесты подменяют: иначе запускался бы tgw send-due
+	spawnSendCardFn  = spawnSendCard     // тесты подменяют: иначе запускался бы tgw send-card
+
+	// draftCardWait — сколько ответ агенту ждёт показа карточки черновика.
+	// Черновик к этому времени уже в базе: подвисший Bot API не должен
+	// держать draft_id — иначе агент гадает, создан ли черновик, и рискует
+	// создать второй (инцидент 13.11.2026). Тесты сокращают.
+	draftCardWait = 10 * time.Second
+	// draftCardLate — сколько карточку, не дождавшись, ещё досылают в стороне.
+	draftCardLate = 5 * time.Minute
+	// attachCardRetry — пауза между повторами AttachCard при занятой базе.
+	attachCardRetry = 200 * time.Millisecond
+	// cardPollInterval — шаг опроса BotMessageID при запуске send-card в отдельном процессе.
+	cardPollInterval = 50 * time.Millisecond
+	// lateCards — досылки карточек в стороне (тесты дожидаются их).
+	lateCards sync.WaitGroup
+)
+
+// autoCardWait ограничивает ожидание карточки при автоотправке так, чтобы
+// у агента оставался запас времени на tg_cancel_draft до sendAt.
+func autoCardWait(sendAt time.Time) time.Duration {
+	rem := time.Until(sendAt)
+	if rem <= 0 {
+		return 0
+	}
+	budget := rem / 3
+	if budget > draftCardWait {
+		return draftCardWait
+	}
+	return budget
+}
+
+// SendDraftCardNow — показать карточку черновика из отдельного процесса
+// (`tgw send-card`), переживающего короткоживущий `tg tool-call`.
+func SendDraftCardNow(ctx context.Context, loader func() (*config.Settings, error), draftID string, pin bool) error {
+	s, err := loader()
+	if err != nil {
+		return err
+	}
+	if !s.BotReady() {
+		return nil
+	}
+	d, err := outbox.New(s.DataDir()).Get(draftID)
+	if err != nil {
+		return err
+	}
+	if d.BotMessageID != nil && *d.BotMessageID != 0 {
+		return nil
+	}
+	bctx, cancel := context.WithTimeout(ctx, draftCardLate)
+	defer cancel()
+	dc := *d
+	cardID := Notify(bctx, s, &dc, title(s, &dc), dc.Note)
+	afterCard(bctx, s, dc, cardID, pin)
+	return nil
+}
+
+// postCard — показать карточку черновика d, ожидая Bot API не дольше wait.
+// id — номер карточки (0 — бот отказал); late — бот не ответил вовремя:
+// исход неизвестен, карточка может прийти позже. В долгоживущей службе
+// (inService) досылка идёт в горутине; в короткоживущем процессе без службы
+// (`tg tool-call`) — в отдельном отцеплённом процессе `tgw send-card`,
+// который переживает выход вызывающего. Подтверждение это не меняет: карточка
+// только показывает черновик, решение — по-прежнему за кнопкой или командой.
+func postCard(ctx context.Context, s *config.Settings, d *outbox.Draft, chatTitle, note string, pin bool, wait time.Duration) (id int64, late bool) {
+	if !inService() {
+		return postCardDetached(ctx, s, d, pin, wait)
+	}
+	// без отмены вызывающего: агент ушёл с ответом, а карточку досылаем
+	bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), draftCardLate)
+	got, done := make(chan int64, 1), make(chan struct{})
+	dc := *d // снимок текста/формата для сверки после запоздалой доставки
+	lateCards.Add(1)
+	go func() {
+		defer lateCards.Done()
+		defer cancel()
+		defer close(done)
+		cardID := Notify(bctx, s, &dc, chatTitle, note)
+		got <- cardID
+		afterCard(bctx, s, dc, cardID, pin)
+	}()
+	if wait <= 0 {
+		logEvent(s, "card_late", "draft_id", dc.ID, "wait_sec", 0)
+		return 0, true
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case id = <-got:
+	case <-timer.C:
+		logEvent(s, "card_late", "draft_id", dc.ID, "wait_sec", int(wait.Seconds()))
+		return 0, true
+	case <-ctx.Done():
+		return 0, true
+	}
+	if id != 0 {
+		d.BotMessageID = &id
+	}
+	// закрепление и итог — в том же сроке; не уложились — доделают в стороне
+	select {
+	case <-done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	return id, false
+}
+
+func postCardDetached(ctx context.Context, s *config.Settings, d *outbox.Draft, pin bool, wait time.Duration) (id int64, late bool) {
+	done, err := spawnSendCardFn(d.ID, pin)
+	if err != nil {
+		logEvent(s, "card_spawn_failed", "draft_id", d.ID, "error", err.Error())
+		return 0, false
+	}
+	if wait <= 0 {
+		logEvent(s, "card_late", "draft_id", d.ID, "wait_sec", 0)
+		return 0, true
+	}
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	tick := time.NewTicker(cardPollInterval)
+	defer tick.Stop()
+	box := outbox.New(s.DataDir())
+	readCard := func() (cid int64, stop bool, ok bool) {
+		cur, err := box.Get(d.ID)
+		if err != nil {
+			return 0, false, false
+		}
+		if cur.BotMessageID != nil && *cur.BotMessageID != 0 {
+			cid = *cur.BotMessageID
+			d.BotMessageID = &cid
+			return cid, true, true
+		}
+		if isFinal(cur.Status) {
+			return 0, true, true
+		}
+		return 0, false, true
+	}
+	for {
+		if cid, stop, _ := readCard(); stop {
+			return cid, false
+		}
+		select {
+		case <-done:
+			cid, _, ok := readCard()
+			if !ok {
+				return 0, true
+			}
+			return cid, false
+		case <-tick.C:
+		case <-deadline.C:
+			logEvent(s, "card_late", "draft_id", d.ID, "wait_sec", int(wait.Seconds()))
+			return 0, true
+		case <-ctx.Done():
+			return 0, true
+		}
+	}
+}
+
+// afterCard — карточка cardID показана (0 — нет): черновик могли уже решить,
+// словить ошибку отправки или поправить текст в GUI, пока её слали — тогда
+// сразу обновить карточку актуальным состоянием; ждёт владельца (pin) — закрепить.
+func afterCard(ctx context.Context, s *config.Settings, sent outbox.Draft, cardID int64, pin bool) {
+	if cardID == 0 {
+		return
+	}
+	cur, err := outbox.New(s.DataDir()).Get(sent.ID)
+	switch {
+	case err != nil:
+	case isFinal(cur.Status):
+		card(ctx, s, &cardID, cur, finalSummary(s, cur))
+	case cur.Status == outbox.Approved && cur.SendError != nil:
+		card(ctx, s, &cardID, cur, "⚠️ **Не отправлено** — "+bot.MDEscape(*cur.SendError))
+	default:
+		if cur.Text != sent.Text || cur.Fmt != sent.Fmt {
+			if err := refreshDraftCard(ctx, s, cardID, cur, title(s, cur), cur.Note); err != nil {
+				_ = audit.Log(s.AuditPath(), "card_edit_failed", "message_id", cardID, "kind", "refresh_late", "error", err.Error())
+			}
+		}
+		if pin && cur.Status == outbox.Pending {
+			pinDraftCard(ctx, s, cur.ID, cardID) // ждёт владельца — не потеряться среди автоотправки
+		}
+	}
+}
+
+// Notify показывает черновик в боте; 0 — бот молчит или не удалось привязать карточку.
 func Notify(ctx context.Context, s *config.Settings, d *outbox.Draft, title, note string) int64 {
-	id, err := bot.SendDraftCard(ctx, s, d, title, note)
+	id, err := sendDraftCard(ctx, s, d, title, note)
 	if err != nil {
 		_ = audit.Log(s.AuditPath(), "card_failed", "draft_id", d.ID, "error", err.Error())
 		return 0
 	}
-	if _, err := outbox.New(s.DataDir()).AttachCard(d.ID, id); err != nil {
-		_ = audit.Log(s.AuditPath(), "card_attach_failed", "draft_id", d.ID, "error", err.Error())
+	box := outbox.New(s.DataDir())
+	var attachErr error
+	for i := 0; i < 3; i++ {
+		if i > 0 {
+			sleepCtx(ctx, time.Duration(i)*attachCardRetry)
+		}
+		if _, attachErr = box.AttachCard(d.ID, id); attachErr == nil {
+			break
+		}
+	}
+	if attachErr != nil {
+		_ = audit.Log(s.AuditPath(), "card_attach_failed", "draft_id", d.ID, "message_id", id, "error", attachErr.Error())
+		// не оставлять в боте бесхозную карточку с активными кнопками, если связь не сохранилась
+		_ = botCall(ctx, s, "editMessageReplyMarkup", map[string]any{
+			"chat_id":      s.ApprovalChatID,
+			"message_id":   id,
+			"reply_markup": map[string]any{"inline_keyboard": [][]any{}},
+		}, nil)
+		return 0
 	}
 	d.BotMessageID = &id
 	_ = audit.Log(s.AuditPath(), "card_sent", "draft_id", d.ID, "message_id", id)

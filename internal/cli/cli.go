@@ -109,6 +109,7 @@ func init() {
 		{name: "tool-list", run: cmdToolList},
 		{name: "tool-call", run: cmdToolCall},
 		{name: "send-due", run: cmdSendDue},
+		{name: "send-card", run: cmdSendCard},
 		{name: "op", run: cmdOp},
 	}
 }
@@ -928,6 +929,23 @@ func cmdOp(ctx context.Context, args []string) int {
 // cmdSendDue — дослать автоотправку в срок, когда службы нет.
 func cmdSendDue(ctx context.Context, args []string) int {
 	if err := core.SendDueLoop(ctx, config.Load); err != nil && !errors.Is(err, context.Canceled) {
+		return fail(err)
+	}
+	return 0
+}
+
+func cmdSendCard(ctx context.Context, args []string) int {
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "Использование: tg send-card <draft_id> [--pin]")
+		return 2
+	}
+	pin := false
+	for _, a := range args[1:] {
+		if a == "--pin" {
+			pin = true
+		}
+	}
+	if err := core.SendDraftCardNow(ctx, config.Load, args[0], pin); err != nil && !errors.Is(err, context.Canceled) {
 		return fail(err)
 	}
 	return 0

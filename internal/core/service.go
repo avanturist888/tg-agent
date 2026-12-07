@@ -807,12 +807,12 @@ func TranscribeMessage(ctx context.Context, s *config.Settings, chat string, mes
 		}
 	}
 	var (
-		duration *float64
-		deadline time.Time
-		path     string
-		got      = tgc.Transcript{Status: "pending"}
-		rpcErr   error
-		tried    tgc.Transcript // что сказала своя расшифровка, если дело дошло до Telegram
+		duration  *float64
+		deadline  time.Time
+		path      string
+		got       = tgc.Transcript{Status: "pending"}
+		rpcErr    error
+		tried     tgc.Transcript // что сказала своя расшифровка, если дело дошло до Telegram
 		cachedHit *tgc.Transcript
 	)
 	// своя расшифровка: скачать голосовое, а модель гонять уже без сессии Telegram
@@ -1095,41 +1095,92 @@ func finishDraft(ctx context.Context, s *config.Settings, rule config.ChatRule, 
 	case d.Bot != nil:
 		what, button = "действие в BotFather ВЫПОЛНИТСЯ САМО", "«Выполнить» проводит диалог с BotFather само"
 	}
-	if auto {
-		card := s.BotReady() && Notify(ctx, s, d, rule.Title, note) != 0
-		ScheduleLocal(s, d)
-		when := *d.SendAt
-		if at, err := time.Parse(time.RFC3339, when); err == nil {
-			when = at.Local().Format("15:04:05")
+	// fresh — актуальный статус черновика из базы одним чтением: пока
+	// показывали карточку, автоотправка могла уйти или черновик — отмениться.
+	fresh := func() (string, bool) {
+		if cur, err := outbox.New(s.DataDir()).Get(d.ID); err == nil {
+			return cur.Status, true
 		}
-		return out.Set("send_policy", "auto_send").Set("status", "scheduled").
-			Set("send_at", *d.SendAt).Set("card_sent", card).
-			Set("next_step", fmt.Sprintf("В этом чате автоотправка: %s в %s (через %d с). "+
+		return "unknown", false
+	}
+	if auto {
+		scheduleLocal(s, d) // автоотправку ставим до карточки: Bot API её не задерживает
+		sendAt, hasSendAt := time.Parse(time.RFC3339, *d.SendAt)
+		var cardID int64
+		late := false
+		if s.BotReady() {
+			wait := draftCardWait
+			if hasSendAt == nil {
+				wait = autoCardWait(sendAt)
+			}
+			cardID, late = postCard(ctx, s, d, rule.Title, note, false, wait)
+		}
+		status, known := fresh()
+		when := *d.SendAt
+		leftSec := s.AutoSendDelaySec
+		if hasSendAt == nil {
+			when = sendAt.Local().Format("15:04:05")
+			leftSec = int(time.Until(sendAt).Round(time.Second) / time.Second)
+			if leftSec < 0 {
+				leftSec = 0
+			}
+		}
+		var next string
+		switch {
+		case !known:
+			next = "Черновик сохранён, но свежий статус сейчас не прочитался — новый не создавай. Проверь tg_wait_approval(draft_id)."
+		case status != outbox.Scheduled:
+			next = fmt.Sprintf("Черновик уже в статусе '%s' — новый не создавай. Итог — tg_wait_approval(draft_id).", status)
+		default:
+			next = fmt.Sprintf("В этом чате автоотправка: %s в %s (через %d с). "+
 				"Передумал — вызови tg_cancel_draft с этим draft_id до этого времени. Проверить — "+
-				"tg_wait_approval(draft_id).", what, when, s.AutoSendDelaySec)), nil
+				"tg_wait_approval(draft_id).", what, when, leftSec)
+		}
+		out.Set("send_policy", "auto_send").Set("status", status).
+			Set("send_at", *d.SendAt).Set("card_sent", cardID != 0)
+		if late {
+			out.Set("card_pending", true)
+		}
+		return out.Set("next_step", next), nil
 	}
 
 	switch s.SendPolicy {
 	case "bot_approval":
-		card := Notify(ctx, s, d, rule.Title, note)
-		if card != 0 {
-			pinDraftCard(ctx, s, d.ID, card) // ждёт владельца — не потеряться среди автоотправки
-		}
-		instruction := "Карточка ушла в бот подтверждений — человек нажмёт кнопку там. " +
-			"Вызови tg_wait_approval с этим draft_id и дождись результата; нажатие " + button + "."
-		if card == 0 {
+		cardID, late := postCard(ctx, s, d, rule.Title, note, true, draftCardWait)
+		status, known := fresh()
+		var instruction string
+		switch {
+		case !known:
+			instruction = "Черновик сохранён, но свежий статус сейчас не прочитался — новый не создавай. Проверь tg_wait_approval(draft_id)."
+		case status != outbox.Pending:
+			instruction = fmt.Sprintf("Черновик уже в статусе '%s' — новый не создавай. Итог — tg_wait_approval(draft_id).", status)
+		case late:
+			// исход неизвестен: карточка могла уйти или прийти позже — черновик
+			// всё равно ждёт решения человека, согласия это не даёт
+			instruction = fmt.Sprintf("Черновик сохранён и ждёт подтверждения человека, но бот подтверждений "+
+				"не ответил за %d с — карточка может появиться с опозданием. Вызови tg_wait_approval с этим "+
+				"draft_id; нажатие %s. Если человек скажет, что карточки нет, — предложи подтвердить "+
+				"командой: ! %s approve %s --send", int(draftCardWait.Seconds()), button, config.CLIHint(), d.ID)
+		case cardID == 0:
 			instruction = "Бот подтверждений недоступен, карточку показать не удалось. " +
 				"Скажи человеку и предложи подтвердить командой: " +
 				fmt.Sprintf("! %s approve %s --send", config.CLIHint(), d.ID)
+		default:
+			instruction = "Карточка ушла в бот подтверждений — человек нажмёт кнопку там. " +
+				"Вызови tg_wait_approval с этим draft_id и дождись результата; нажатие " + button + "."
 		}
-		return out.Set("send_policy", s.SendPolicy).Set("card_sent", card != 0).Set("next_step", instruction), nil
+		out.Set("send_policy", s.SendPolicy).Set("status", status).Set("card_sent", cardID != 0)
+		if late {
+			out.Set("card_pending", true)
+		}
+		return out.Set("next_step", instruction), nil
 	case "human_approval":
-		return out.Set("send_policy", s.SendPolicy).Set("next_step",
+		return out.Set("send_policy", s.SendPolicy).Set("status", d.Status).Set("next_step",
 			"Черновик создан, НО НЕ ПРИМЕНЁН. Покажи пользователю текст целиком и попроси "+
 				fmt.Sprintf("подтвердить командой:  ! %s approve %s\n", config.CLIHint(), d.ID)+
 				"После подтверждения вызови tg_send_draft с этим draft_id."), nil
 	}
-	return out.Set("send_policy", s.SendPolicy).Set("next_step",
+	return out.Set("send_policy", s.SendPolicy).Set("status", d.Status).Set("next_step",
 		"Черновик создан, НО НЕ ПРИМЕНЁН. Покажи пользователю текст целиком, дождись "+
 			"явного согласия в диалоге и только тогда вызови tg_send_draft "+
 			"(передай в user_confirmation дословную фразу пользователя)."), nil
