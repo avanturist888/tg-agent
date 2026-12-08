@@ -346,7 +346,10 @@ func (c *Conn) SendSticker(ctx context.Context, t Target, pack string, docID int
 }
 
 // customEmojis — кастомные эмодзи из текста сообщения (обычного или rich).
-func customEmojis(m *tg.Message) []*omap.Map {
+func customEmojis(m *tg.Message) []*omap.Map { return customEmojisOf(m, false) }
+
+// customEmojisOf — то же; hide — без эмодзи внутри спойлеров rich-блоков.
+func customEmojisOf(m *tg.Message, hide bool) []*omap.Map {
 	if m == nil {
 		return nil
 	}
@@ -374,7 +377,7 @@ func customEmojis(m *tg.Message) []*omap.Map {
 		}
 	}
 	if rich, ok := m.GetRichMessage(); ok && len(rich.Blocks) > 0 {
-		collectRichCustomEmoji(reflect.ValueOf(rich.Blocks), add)
+		collectRichCustomEmoji(reflect.ValueOf(rich.Blocks), add, hide)
 	}
 	if len(out) == 0 {
 		return nil
@@ -382,11 +385,11 @@ func customEmojis(m *tg.Message) []*omap.Map {
 	return out
 }
 
-func collectRichCustomEmoji(v reflect.Value, add func(int64, string)) {
+func collectRichCustomEmoji(v reflect.Value, add func(int64, string), hide bool) {
 	switch v.Kind() {
 	case reflect.Pointer:
 		if !v.IsNil() {
-			collectRichCustomEmoji(v.Elem(), add)
+			collectRichCustomEmoji(v.Elem(), add, hide)
 		}
 	case reflect.Interface:
 		if v.IsNil() {
@@ -396,16 +399,19 @@ func collectRichCustomEmoji(v reflect.Value, add func(int64, string)) {
 			add(ce.DocumentID, ce.Alt)
 			return
 		}
-		collectRichCustomEmoji(v.Elem(), add)
+		if hide && richHidden(v.Interface()) {
+			return
+		}
+		collectRichCustomEmoji(v.Elem(), add, hide)
 	case reflect.Struct:
 		for i := 0; i < v.NumField(); i++ {
 			if v.Type().Field(i).IsExported() {
-				collectRichCustomEmoji(v.Field(i), add)
+				collectRichCustomEmoji(v.Field(i), add, hide)
 			}
 		}
 	case reflect.Slice:
 		for i := 0; i < v.Len(); i++ {
-			collectRichCustomEmoji(v.Index(i), add)
+			collectRichCustomEmoji(v.Index(i), add, hide)
 		}
 	}
 }

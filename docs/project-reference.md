@@ -231,6 +231,18 @@
   нажатием владельца (`grantAccess` → `chatsfile`); агенту из контейнера всё
   это закрыто (`onlyLocal`). Полный обход диалогов кэшируется на минуту
   (`dialogsFresh`) — иначе `FLOOD_WAIT`.
+- **Спойлеры (TG-58, `tgc/spoiler.go`, `core/spoiler.go`):** по умолчанию
+  скрыты (fail-closed): `Serialize` маскирует текстовые спойлеры (интервалы
+  UTF-16, сущности внутри убираются; опрос, чеклист, rich — тоже), медиа под
+  спойлером — `SpoilerDenied` в `FetchImage`/`DownloadFile` до скачивания,
+  `TranscribeMessage` проверяет сообщение до кэша. Открыть — только кнопкой
+  владельца: `tg_request_spoiler` → запрос `scopeSpoiler` в
+  `access_requests` (тот же конвейер карточек, HTML с `<tg-spoiler>`,
+  callback `a:<id>:ok|no`) → согласие в `spoiler_grants` («marked peer:msg»
+  → отпечаток `SpoilerFingerprint`) пишется в одной транзакции с решением
+  (`editAccessDecision`). Правка сообщения меняет отпечаток — согласие
+  перестаёт действовать. Поиск не отдаёт находки только по спрятанному
+  (`searchHitInSpoiler`). Контейнерным агентам спойлеры не открываются.
 - **Группы чатов в белом списке (`config/sets.go`, `core/sets.go`):**
   `[[folder]]` (папка по id или названию) и `[public_channels]` (каналы с
   `@username`, только чтение) — владелец решает о группе один раз. Состав

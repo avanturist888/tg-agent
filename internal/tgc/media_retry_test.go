@@ -191,7 +191,7 @@ func TestMediaDownloadRetryFetchImageBufferOnWsasend(t *testing.T) {
 	)
 
 	target := Target{Kind: "user", ID: 42, Input: &tg.InputPeerUser{UserID: 42}}
-	img, err := c.FetchImage(context.Background(), target, 10)
+	img, err := c.FetchImage(context.Background(), target, 10, nil)
 	if err != nil {
 		t.Fatalf("FetchImage failed: %v", err)
 	}
@@ -252,7 +252,7 @@ func TestMediaDownloadRetryDownloadFileOnWsasend(t *testing.T) {
 	)
 
 	target := Target{Kind: "user", ID: 42, Input: &tg.InputPeerUser{UserID: 42}}
-	res, err := c.DownloadFile(context.Background(), target, 11, t.TempDir(), 1024*1024)
+	res, err := c.DownloadFile(context.Background(), target, 11, t.TempDir(), 1024*1024, nil)
 	if err != nil {
 		t.Fatalf("DownloadFile failed: %v", err)
 	}

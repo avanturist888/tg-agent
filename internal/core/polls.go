@@ -226,7 +226,8 @@ func DraftVote(ctx context.Context, s *config.Settings, chat string, messageID i
 	if options == nil {
 		options = []int{}
 	}
-	v := &outbox.VoteSpec{MessageID: messageID, Options: options, Question: fmt.Sprint(q), Labels: labels}
+	v := &outbox.VoteSpec{MessageID: messageID, Options: options, Question: fmt.Sprint(q), Labels: labels,
+		SpoilersMasked: true} // PollOptions отдаёт опрос со спойлерами под маской
 	opts2 := outbox.CreateOpts{Chat: rule.Alias, TTLMin: s.DraftTTLMin, Note: note,
 		Origin: draftOrigin(s), Vote: v}
 	auto := rule.AutoSend()
@@ -243,7 +244,18 @@ func DraftVote(ctx context.Context, s *config.Settings, chat string, messageID i
 		kv = append(kv, "auto_send_at", *d.SendAt)
 	}
 	logEvent(s, "draft_vote", kv...)
-	out := omap.New().Set("draft_id", d.ID).Set("chat", s.Ref(rule.Alias)).Set("vote", d.Vote).
+	out := omap.New().Set("draft_id", d.ID).Set("chat", s.Ref(rule.Alias)).Set("vote", voteView(d.Vote)).
 		Set("expires_at", d.ExpiresAt)
 	return finishDraft(ctx, s, rule, d, out, note, auto)
+}
+
+// voteView — голос черновика для агента. Черновик до TG-58 мог записать
+// вопрос и варианты с открытым спойлером — от него только номер опроса и
+// индексы вариантов.
+func voteView(v *outbox.VoteSpec) *omap.Map {
+	out := omap.New().Set("message_id", v.MessageID).Set("options", v.Options)
+	if v.SpoilersMasked {
+		out.Set("question", v.Question).Set("labels", v.Labels)
+	}
+	return out
 }

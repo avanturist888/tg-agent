@@ -2,6 +2,7 @@ package tgc
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"mime"
 	"path/filepath"
@@ -590,8 +591,55 @@ func Reactions(m *tg.Message) []*omap.Map {
 	return out
 }
 
-// Serialize — сообщение в том виде, как его видит агент.
+// Serialize — сообщение в том виде, как его видит агент; спойлеры скрыты.
 func (c *Conn) Serialize(m tg.MessageClass, b *Batch) *omap.Map {
+	return c.SerializeWithSpoilers(m, b, nil)
+}
+
+// SerializeWithSpoilers — Serialize; спойлеры открыты у сообщений, для
+// которых allow вернула true (владелец открыл их кнопкой), у остальных —
+// маска, а медиа под спойлером только помечено (spoiler_hidden,
+// media_spoiler). allow == nil — скрыто всё.
+func (c *Conn) SerializeWithSpoilers(m tg.MessageClass, b *Batch, allow SpoilerAllow) *omap.Map {
+	if !HasSpoilers(m) {
+		return c.serialize(m, b, false)
+	}
+	v := asMessage(m)
+	media := MediaHiddenBySpoiler(v)
+	if allow != nil && allow(m) {
+		out := c.serialize(m, b, false)
+		if media {
+			out.Set("media_spoiler", true)
+		}
+		return out.Set("spoiler_revealed", true)
+	}
+	if sv, ok := m.(*tg.MessageService); ok {
+		// пункты, добавленные в чеклист, — с масками (и текст, и сущности)
+		return c.serialize(hideService(sv), b, true).Set("spoiler_hidden", true)
+	}
+	if v == nil {
+		return c.serialize(m, b, false)
+	}
+	out := c.serialize(hideSpoilers(v), b, true)
+	if masked, _, hidden := MaskTextSpoilers(v.Message, v.Entities); hidden {
+		out.Set("text", masked)
+	}
+	if media {
+		out.Set("media_spoiler", true)
+		if f, ok := out.Get("file"); ok {
+			if fm, ok := f.(*omap.Map); ok {
+				fm.Set("name", nil)
+			}
+		}
+		if label, _ := out.Get("media"); label != nil && strings.HasPrefix(fmt.Sprint(label), "file:") {
+			out.Set("media", "document") // имя файла — тоже под спойлером
+		}
+		out.Delete("sticker")
+	}
+	return out.Set("spoiler_hidden", true)
+}
+
+func (c *Conn) serialize(m tg.MessageClass, b *Batch, hide bool) *omap.Map {
 	self := c.Peers.SelfID()
 	switch v := m.(type) {
 	case *tg.MessageService:
@@ -612,7 +660,12 @@ func (c *Conn) Serialize(m tg.MessageClass, b *Batch) *omap.Map {
 		out := omap.New().Set("id", v.ID).Set("date", isoTime(v.Date)).Set("from", c.personOrStub(sid, kind, v.FromID, v.PeerID, b)).Set("text", v.Message)
 		if rich, ok := v.GetRichMessage(); ok && v.Message == "" {
 			// у rich-сообщения message пустой — текст собираем из блоков
-			out.Set("text", richtext.ToMarkdown(rich))
+			if hide {
+				text, _ := richtext.ToMarkdownMasked(rich, SpoilerMask)
+				out.Set("text", text)
+			} else {
+				out.Set("text", richtext.ToMarkdown(rich))
+			}
 			out.Set("rich", true)
 			if rich.Part {
 				out.Set("rich_partial", true)
@@ -621,10 +674,10 @@ func (c *Conn) Serialize(m tg.MessageClass, b *Batch) *omap.Map {
 		if v.Mentioned {
 			out.Set("mentioned", true) // упомянули владельца аккаунта
 		}
-		if ms := mentions(v, b); ms != nil {
+		if ms := mentionsOf(v, b, hide); ms != nil {
 			out.Set("mentions", ms) // кого упомянули, в том числе людей без username
 		}
-		if ce := customEmojis(v); ce != nil {
+		if ce := customEmojisOf(v, hide); ce != nil {
 			out.Set("custom_emojis", ce)
 		}
 		if fwd := forwardedFrom(v, b); fwd != nil {
@@ -747,7 +800,7 @@ func (c *Conn) ChatStatus(ctx context.Context, rules []config.ChatRule) (map[str
 			if m, ok := page.Messages[peerKey(d.Peer)+":"+strconv.Itoa(d.Top)]; ok {
 				at = isoTime(messageDate(m))
 				if msg, ok := m.(*tg.Message); ok {
-					preview = truncateRunes(msg.Message, 160)
+					preview = chatPreview(msg)
 				}
 			}
 			status[r.Alias] = omap.New().Set("unread", d.Unread).Set("unread_mentions", d.Mentions).
@@ -779,7 +832,7 @@ func (c *Conn) ChatStatus(ctx context.Context, rules []config.ChatRule) (map[str
 			if m, ok := msgs[peerKey(dlg.Peer)+":"+strconv.Itoa(dlg.TopMessage)]; ok {
 				at = isoTime(messageDate(m))
 				if msg, ok := m.(*tg.Message); ok {
-					preview = truncateRunes(msg.Message, 160)
+					preview = chatPreview(msg)
 				}
 			}
 			status[w.alias] = omap.New().Set("unread", dlg.UnreadCount).Set("unread_mentions", dlg.UnreadMentionsCount).
@@ -943,6 +996,13 @@ func dialogRow(d Dialog, page *DialogPage) DialogRow {
 		}
 	}
 	return row
+}
+
+// chatPreview — начало последнего сообщения чата; спойлеры скрыты (открыть
+// их можно только по согласию владельца — в tg_read_chat).
+func chatPreview(m *tg.Message) string {
+	text, _, _ := MaskTextSpoilers(m.Message, m.Entities)
+	return truncateRunes(text, 160)
 }
 
 func truncateRunes(s string, n int) string {

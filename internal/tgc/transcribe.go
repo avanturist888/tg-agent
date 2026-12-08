@@ -2,17 +2,23 @@ package tgc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/gotd/td/tg"
 
-	"tgagent/internal/config"
 	"tgagent/internal/omap"
 	"tgagent/internal/store"
 )
 
-// TranscriptCache — расшифровки по ключу «чат:сообщение» (таблица
+// TranscriptKey — ключ расшифровки Telegram: стабильный marked id чата (не
+// alias — его могут переназначить на другой чат), сообщение и сама запись.
+func TranscriptKey(peer int64, msg *tg.Message) string {
+	return fmt.Sprintf("tg:%d:%d:%d", peer, msg.ID, mediaID(msg))
+}
+
+// TranscriptCache — расшифровки по ключу (Telegram — TranscriptKey) (таблица
 // transcripts в data/state.db профиля Dir). Голосовое не меняется, поэтому
 // готовый текст храним навсегда, с движком, которым расшифровано.
 type TranscriptCache struct{ Dir string }
@@ -98,13 +104,14 @@ type STT struct {
 	MaxBytes int64
 }
 
-// Local — расшифровать своими силами. ok = false — дальше Telegram
+// LocalMessage — расшифровать запись сообщения msg своими силами (спойлеры
+// вызывающий проверил на этом же msg). ok = false — дальше Telegram
 // (got.Language/LocalError — почему).
-func (c *Conn) Local(ctx context.Context, t Target, msgID int, o STT) (got Transcript, ok bool) {
+func (c *Conn) LocalMessage(ctx context.Context, msg *tg.Message, o STT) (got Transcript, ok bool) {
 	if o.Local == nil {
 		return Transcript{}, false
 	}
-	file, err := c.DownloadFile(ctx, t, msgID, o.Dir, o.MaxBytes)
+	file, err := c.DownloadMessage(ctx, msg, o.Dir, o.MaxBytes)
 	if err != nil {
 		return Transcript{LocalError: "голосовое не скачалось: " + err.Error()}, false
 	}
@@ -127,18 +134,38 @@ func LocalFile(ctx context.Context, path string, o STT) (Transcript, bool) {
 //
 // Telegram отдаёт её частями: сначала pending с растущим текстом, и только
 // ответ с pending=false содержит всё. Промежуточный текст — это обрезок,
-// выдавать его за расшифровку нельзя.
-func (c *Conn) Transcribe(ctx context.Context, t Target, msgID int, timeout time.Duration) (Transcript, error) {
+// выдавать его за расшифровку нельзя. verify (если задан) перепроверяет
+// идентичность сообщения и разрешение на спойлер до каждого RPC и перед
+// выдачей любого результата (включая partial).
+func (c *Conn) Transcribe(ctx context.Context, t Target, msgID int, timeout time.Duration, verify func() error) (Transcript, error) {
+	check := func() error {
+		if verify == nil {
+			return nil
+		}
+		return verify()
+	}
+	if err := check(); err != nil {
+		return Transcript{}, err
+	}
+	wantPeer := t.MarkedID()
 	req := &tg.MessagesTranscribeAudioRequest{Peer: t.Input, MsgID: msgID}
-	updates, stop := c.hub.watchTranscribed(msgID)
-	defer stop()
+	var updates <-chan *tg.UpdateTranscribedAudio
+	if c.hub != nil {
+		var stop func()
+		updates, stop = c.hub.watchTranscribed(wantPeer, msgID)
+		defer stop()
+	}
 	res, err := c.API.MessagesTranscribeAudio(ctx, req)
 	if err != nil {
 		return Transcript{}, err
 	}
 	if !res.Pending {
+		if err := check(); err != nil {
+			return Transcript{}, err
+		}
 		return Transcript{Status: "done", Text: res.Text}, nil
 	}
+	wantID := res.TranscriptionID
 	latest := res.Text
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -147,24 +174,48 @@ func (c *Conn) Transcribe(ctx context.Context, t Target, msgID int, timeout time
 		case <-ctx.Done():
 			return Transcript{}, ctx.Err()
 		case u := <-updates:
+			if u == nil || u.Peer == nil || MarkedPeerID(u.Peer) != wantPeer || u.MsgID != msgID {
+				continue
+			}
+			if wantID != 0 && u.TranscriptionID != wantID {
+				continue
+			}
 			if len(u.Text) >= len(latest) {
 				latest = u.Text
 			}
 			if !u.Pending {
+				if err := check(); err != nil {
+					return Transcript{}, err
+				}
 				return Transcript{Status: "done", Text: u.Text}, nil
 			}
 		case <-time.After(wait):
+			if err := check(); err != nil {
+				return Transcript{}, err
+			}
 			again, err := c.API.MessagesTranscribeAudio(ctx, req)
 			if err != nil {
 				return Transcript{}, err
 			}
+			if wantID != 0 && again.TranscriptionID != 0 && again.TranscriptionID != wantID {
+				continue
+			}
+			if wantID == 0 && again.TranscriptionID != 0 {
+				wantID = again.TranscriptionID
+			}
 			if !again.Pending {
+				if err := check(); err != nil {
+					return Transcript{}, err
+				}
 				return Transcript{Status: "done", Text: again.Text}, nil
 			}
 			if len(again.Text) >= len(latest) {
 				latest = again.Text
 			}
 		}
+	}
+	if err := check(); err != nil {
+		return Transcript{}, err
 	}
 	return Transcript{Status: "pending", Partial: latest}, nil
 }
@@ -202,23 +253,70 @@ func applyEngine(msg *omap.Map, got Transcript) {
 	}
 }
 
+func spoilerTranscript(msg *omap.Map) {
+	// запись под спойлером: ни расшифровки, ни кэша без согласия владельца
+	msg.Set("transcript", nil)
+	msg.Set("transcript_status", "spoiler_hidden")
+	msg.Set("transcript_hint", "запись под спойлером — открыть её может только владелец: tg_request_spoiler")
+}
+
 // AttachTranscripts дописывает расшифровку к голосовым и кружкам. Чтение
 // чата не должно висеть минутами: ждём в пределах общего бюджета, остальное
-// агент доводит через tg_transcribe.
-func (c *Conn) AttachTranscripts(ctx context.Context, t Target, rule config.ChatRule, msgs []*omap.Map, cache TranscriptCache, budget int, o STT) {
+// агент доводит через tg_transcribe. Записи берутся заново одним запросом:
+// спойлер (allow — открыл ли его владелец) проверяется на том же сообщении,
+// что скачивается и расшифровывается, а кэш — по чату и самой записи.
+func (c *Conn) AttachTranscripts(ctx context.Context, t Target, msgs []*omap.Map, cache TranscriptCache, budget int, o STT, allow SpoilerAllow) {
 	window := 20 * time.Second
 	if o.Local != nil {
 		window = time.Minute // своя расшифровка: скачать и прогнать модель
 	}
 	deadline := time.Now().Add(window)
+	var (
+		voices []*omap.Map
+		ids    []int
+	)
 	for _, msg := range msgs {
 		media, _ := msg.Get("media")
 		if media != "voice" && media != "video_note" {
 			continue
 		}
+		if ms, _ := msg.Get("media_spoiler"); ms == true {
+			if hidden, _ := msg.Get("spoiler_hidden"); hidden == true {
+				spoilerTranscript(msg)
+				continue
+			}
+		}
 		idv, _ := msg.Get("id")
 		id, _ := idv.(int)
-		key := fmt.Sprintf("%s:%d", rule.Alias, id)
+		voices = append(voices, msg)
+		ids = append(ids, id)
+	}
+	if len(voices) == 0 {
+		return
+	}
+	fresh := map[int]*tg.Message{}
+	batch, err := c.Messages(ctx, t, ids)
+	if err == nil {
+		for _, m := range batch.Messages {
+			if v, ok := m.(*tg.Message); ok && (IsVoice(v) || IsVideoNote(v)) {
+				fresh[v.ID] = v
+			}
+		}
+	}
+	for i, msg := range voices {
+		id := ids[i]
+		v := fresh[id]
+		if v == nil {
+			msg.Set("transcript", nil)
+			msg.Set("transcript_status", "not_requested")
+			msg.Set("transcript_hint", "запись не перечиталась — вызови tg_transcribe")
+			continue
+		}
+		if MediaHiddenBySpoiler(v) && (allow == nil || !allow(v)) {
+			spoilerTranscript(msg)
+			continue
+		}
+		key := TranscriptKey(t.MarkedID(), v)
 		if cached, ok := cache.Get(key); ok && !cached.Stale(o) {
 			ApplyTranscript(msg, cached)
 			continue
@@ -238,16 +336,36 @@ func (c *Conn) AttachTranscripts(ctx context.Context, t Target, rule config.Chat
 			}
 		}
 		lctx, cancel := context.WithDeadline(ctx, deadline)
-		local, ok := c.Local(lctx, t, id, o)
+		local, ok := c.LocalMessage(lctx, v, o)
 		cancel()
 		if ok {
 			ApplyTranscript(msg, local)
 			cache.Put(key, local)
 			continue
 		}
-		got, err := c.Transcribe(ctx, t, id, max(time.Second, min(time.Until(deadline), TranscribeTimeout(dur))))
+		verifyVoice := func() error {
+			m, _, err := c.Message(ctx, t, id)
+			if err != nil {
+				return err
+			}
+			cur, ok := m.(*tg.Message)
+			if !ok || cur == nil || (!IsVoice(cur) && !IsVideoNote(cur)) {
+				return fmt.Errorf("запись %d изменилась или удалена", id)
+			}
+			if TranscriptKey(t.MarkedID(), cur) != key {
+				return fmt.Errorf("запись %d сменилась", id)
+			}
+			_, err = CheckSpoiler(cur, allow)
+			return err
+		}
+		got, err := c.Transcribe(ctx, t, id, max(time.Second, min(time.Until(deadline), TranscribeTimeout(dur))), verifyVoice)
 		got.Engine, got.Language, got.LocalError = EngineTelegram, local.Language, local.LocalError
 		if err != nil {
+			var sd *SpoilerDenied
+			if errors.As(err, &sd) {
+				spoilerTranscript(msg)
+				continue
+			}
 			msg.Set("transcript", nil)
 			msg.Set("transcript_status", "error")
 			msg.Set("transcript_error", RPCErrorText(err))

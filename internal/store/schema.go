@@ -135,6 +135,9 @@ UPDATE drafts SET send_attempts = 1 WHERE sender_pid IS NOT NULL;`,
 	// заменила: умри повтор между записью нового хеша и файла — следующий
 	// узнает свой прежний файл по нему
 	`ALTER TABLE legacy_imports ADD COLUMN prev_export_hash TEXT NOT NULL DEFAULT '';`,
+	// 7: спойлеры, которые владелец открыл агентам кнопкой (TG-58):
+	// «peer:сообщение» → отпечаток спойлеров на момент согласия
+	`CREATE TABLE spoiler_grants (key TEXT PRIMARY KEY, body TEXT NOT NULL CHECK (json_valid(body))) WITHOUT ROWID;`,
 }
 
 // Version — версия схемы, которую знает эта сборка.

@@ -266,7 +266,7 @@ func TestInspectDeleteTargetChecksPeerAndOut(t *testing.T) {
 				return nil
 			}))
 
-			got, err := inspectDeleteTarget(context.Background(), c, tc.target, 123)
+			got, err := inspectDeleteTarget(context.Background(), c, tc.target, 123, nil)
 			var bad *Bad
 			var dn *Denied
 			switch {

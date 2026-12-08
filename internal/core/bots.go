@@ -223,7 +223,7 @@ func runBotOp(ctx context.Context, s *config.Settings, c botConn, t tgc.Target, 
 	out := omap.New().Set("message_id", first).Set("action", b.Action)
 	masked := make([]string, 0, len(replies))
 	for _, r := range replies {
-		masked = append(masked, secret.Mask(r.Text))
+		masked = append(masked, secret.Mask(r.Visible()))
 	}
 	out.Set("botfather_replies", masked)
 	if err != nil {
@@ -234,7 +234,7 @@ func runBotOp(ctx context.Context, s *config.Settings, c botConn, t tgc.Target, 
 		_, _, _ = c.BotDialog(ctx, t, []string{"/cancel"}, func(string) bool { return true })
 		saveBotOp(s, d.ID, out.Set("refused", true))
 		// отказ BotFather повтором не лечится — Denied, без повторных попыток
-		return nil, denied("BotFather отказал: %s", secret.Mask(replies[len(replies)-1].Text))
+		return nil, denied("BotFather отказал: %s", secret.Mask(replies[len(replies)-1].Visible()))
 	}
 	if spec.token {
 		saved, err := keepTokens(ctx, s, c, t, replies, d.ID, b)

@@ -10,7 +10,6 @@ package tgc
 // markdown — mentionEntity).
 
 import (
-	"fmt"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -20,6 +19,7 @@ import (
 	"github.com/gotd/td/tg"
 
 	"tgagent/internal/omap"
+	"tgagent/internal/richtext"
 )
 
 var userLink = regexp.MustCompile(`^tg://user\?id=(\d+)$`)
@@ -43,7 +43,11 @@ func utf16Slice(text string, off, n int) string {
 }
 
 // mentions — кого упомянули в сообщении (nil — никого).
-func mentions(m *tg.Message, b *Batch) []*omap.Map {
+func mentions(m *tg.Message, b *Batch) []*omap.Map { return mentionsOf(m, b, false) }
+
+// mentionsOf — то же; hide — без упоминаний внутри спойлеров rich-блоков
+// (у обычного текста их убирает hideSpoilers).
+func mentionsOf(m *tg.Message, b *Batch, hide bool) []*omap.Map {
 	var out []*omap.Map
 	add := func(id int64, text string) {
 		row := omap.New()
@@ -78,18 +82,21 @@ func mentions(m *tg.Message, b *Batch) []*omap.Map {
 				text := plainRich(n.Text)
 				out = append(out, omap.New().Set("username", strings.TrimPrefix(text, "@")).Set("text", text))
 			}
-		})
+		}, hide)
 	}
 	return out
 }
 
 // walkRich — обойти дерево rich-сообщения и найти упоминания (по id и по
-// username).
-func walkRich(v reflect.Value, fn func(tg.RichTextClass)) {
+// username); hide — не заходя в спойлеры.
+func walkRich(v reflect.Value, fn func(tg.RichTextClass), hide bool) {
 	switch v.Kind() {
 	case reflect.Interface, reflect.Pointer:
 		if v.IsNil() {
 			return
+		}
+		if hide && richHidden(v.Interface()) {
+			return // спойлер или ссылка/упоминание со спойлером внутри
 		}
 		switch n := v.Interface().(type) {
 		case *tg.TextMentionName:
@@ -99,16 +106,16 @@ func walkRich(v reflect.Value, fn func(tg.RichTextClass)) {
 			fn(n)
 			return
 		}
-		walkRich(v.Elem(), fn)
+		walkRich(v.Elem(), fn, hide)
 	case reflect.Struct:
 		for i := 0; i < v.NumField(); i++ {
 			if v.Type().Field(i).IsExported() {
-				walkRich(v.Field(i), fn)
+				walkRich(v.Field(i), fn, hide)
 			}
 		}
 	case reflect.Slice:
 		for i := 0; i < v.Len(); i++ {
-			walkRich(v.Index(i), fn)
+			walkRich(v.Index(i), fn, hide)
 		}
 	}
 }
@@ -125,8 +132,23 @@ func plainRich(t tg.RichTextClass) string {
 		return b.String()
 	case nil:
 		return ""
+	case *tg.TextSpoiler:
+		return plainRich(n.Text)
 	}
-	return strings.Trim(fmt.Sprint(t), "{}")
+	// разметка внутри упоминания (жирный, ссылка…) — текстом, без дампа структуры
+	return richtext.Text(t)
+}
+
+// richHidden — узел rich-текста маска прячет целиком: спойлер, а ссылка,
+// почта, телефон или упоминание — со спойлером внутри.
+func richHidden(n any) bool {
+	switch n.(type) {
+	case *tg.TextSpoiler:
+		return true
+	case *tg.TextURL, *tg.TextEmail, *tg.TextPhone, *tg.TextMention, *tg.TextMentionName:
+		return richtext.HasSpoiler(n)
+	}
+	return false
 }
 
 // mentionEntity — ссылка tg://user?id=… в запасном разборе markdown:

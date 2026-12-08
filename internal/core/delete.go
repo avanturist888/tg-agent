@@ -73,8 +73,9 @@ type deleteMsgReader interface {
 
 // inspectDeleteTarget проверяет в Telegram, что сообщение messageID существует
 // именно в целевом peer t и отправлено с этого аккаунта (в Избранном — без out),
-// и возвращает снимок его содержимого для карточки подтверждения.
-func inspectDeleteTarget(ctx context.Context, c deleteMsgReader, t tgc.Target, messageID int64) (string, error) {
+// и возвращает снимок его содержимого для карточки подтверждения. Спойлеры
+// в снимке — только открытые владельцем (allow; nil — скрыты все).
+func inspectDeleteTarget(ctx context.Context, c deleteMsgReader, t tgc.Target, messageID int64, allow tgc.SpoilerAllow) (string, error) {
 	m, _, err := c.Message(ctx, t, int(messageID))
 	if err != nil {
 		return "", err
@@ -86,9 +87,16 @@ func inspectDeleteTarget(ctx context.Context, c deleteMsgReader, t tgc.Target, m
 	if !msg.Out && t.Kind != "self" { // в Избранном своё приходит без out
 		return "", denied("Сообщение %d отправлено не с этого аккаунта — удалять можно только свои сообщения.", messageID)
 	}
-	old := strings.TrimSpace(tgc.MessageText(msg))
+	text := tgc.MessageText(msg)
+	hidden := tgc.HasSpoilers(msg) && (allow == nil || !allow(msg))
+	if hidden {
+		text = tgc.MaskMessageText(msg)
+	}
+	old := strings.TrimSpace(text)
 	if old == "" {
-		if label := tgc.MediaLabel(msg); label != "" {
+		if hidden && tgc.MediaHiddenBySpoiler(msg) {
+			old = "[медиа под спойлером]" // имя файла выдало бы спойлер
+		} else if label := tgc.MediaLabel(msg); label != "" {
 			old = "[" + label + "]"
 		} else {
 			old = "[без текста]"
@@ -109,7 +117,7 @@ var fetchDeleteOld = func(ctx context.Context, s *config.Settings, rule config.C
 		if expectedPeer == 0 || expectedPeer != peerID {
 			return denied("Alias '%s' теперь указывает на другой чат — удалять сообщение %d по прежнему alias нельзя.", s.Ref(rule.Alias), messageID)
 		}
-		old, err = inspectDeleteTarget(ctx, c, t, messageID)
+		old, err = inspectDeleteTarget(ctx, c, t, messageID, spoilerAllowFunc(s, peerID))
 		return err
 	})
 	return old, peerID, err

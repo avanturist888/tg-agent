@@ -36,6 +36,20 @@ type Image struct {
 	Kind    string
 	Caption string
 	HTML    string // у виджета вместо картинки — его HTML
+	// SpoilerHidden — в подписи были спойлеры, Caption — с масками
+	SpoilerHidden bool
+}
+
+// CheckSpoiler — до скачивания: медиа под спойлером без согласия владельца
+// (allow) — отказ; иначе — открыты ли текстовые спойлеры.
+func CheckSpoiler(msg *tg.Message, allow SpoilerAllow) (hidden bool, err error) {
+	if !HasSpoilers(msg) || (allow != nil && allow(msg)) {
+		return false, nil
+	}
+	if MediaHiddenBySpoiler(msg) {
+		return true, &SpoilerDenied{ID: msg.ID}
+	}
+	return true, nil
 }
 
 func largestPhotoSize(sizes []tg.PhotoSizeClass) (typ string, inline []byte, size int) {
@@ -154,7 +168,9 @@ func documentLocation(d *tg.Document, thumb string) *tg.InputDocumentFileLocatio
 
 // FetchImage — изображение из сообщения в память; на диск ничего не пишем.
 // Фото и картинки-файлы отдаём целиком, у видео, кружков и гифок — превью-кадр.
-func (c *Conn) FetchImage(ctx context.Context, t Target, msgID int) (*Image, error) {
+// Спойлеры — только если allow вернула true (nil — скрыты): медиа под
+// спойлером — SpoilerDenied, подпись — с масками.
+func (c *Conn) FetchImage(ctx context.Context, t Target, msgID int, allow SpoilerAllow) (*Image, error) {
 	m, _, err := c.Message(ctx, t, msgID)
 	if err != nil {
 		return nil, err
@@ -168,7 +184,15 @@ func (c *Conn) FetchImage(ctx context.Context, t Target, msgID int) (*Image, err
 	if f := File(msg); f != nil {
 		mimeType = f.MIME
 	}
+	hidden, err := CheckSpoiler(msg, allow)
+	if err != nil {
+		return nil, err
+	}
 	img := &Image{Caption: msg.Message}
+	if hidden {
+		img.Caption, _, _ = MaskTextSpoilers(msg.Message, msg.Entities)
+		img.SpoilerHidden = true
+	}
 	if w := WidgetOf(msg); w != nil {
 		src, err := WidgetHTML(w)
 		if err != nil {
@@ -261,7 +285,9 @@ type Downloaded struct {
 }
 
 // DownloadFile — скачать вложение целиком: документ, видео, кружок, голосовое, фото.
-func (c *Conn) DownloadFile(ctx context.Context, t Target, msgID int, destDir string, maxBytes int64) (*Downloaded, error) {
+// Медиа под спойлером — только если allow вернула true (nil — отказ
+// SpoilerDenied, на диск ничего не пишется).
+func (c *Conn) DownloadFile(ctx context.Context, t Target, msgID int, destDir string, maxBytes int64, allow SpoilerAllow) (*Downloaded, error) {
 	m, _, err := c.Message(ctx, t, msgID)
 	if err != nil {
 		return nil, err
@@ -270,6 +296,29 @@ func (c *Conn) DownloadFile(ctx context.Context, t Target, msgID int, destDir st
 	if !ok || m == nil {
 		return nil, &Bad{fmt.Sprintf("Сообщения %d нет (удалено или id не из этого чата).", msgID)}
 	}
+	if _, err := CheckSpoiler(msg, allow); err != nil {
+		return nil, err
+	}
+	return c.DownloadMessage(ctx, msg, destDir, maxBytes)
+}
+
+// mediaID — id фото или документа сообщения (0 — нет).
+func mediaID(msg *tg.Message) int64 {
+	if p := PhotoOf(msg); p != nil {
+		return p.ID
+	}
+	if d := DocumentOf(msg); d != nil {
+		return d.ID
+	}
+	return 0
+}
+
+// DownloadMessage — DownloadFile для уже полученного сообщения: качается
+// именно оно, без повторного запроса (спойлеры вызывающий проверил на нём
+// же). Файл на диске привязан к id медиа: тот же номер сообщения из другого
+// чата (alias переназначили) прежний файл не подхватит.
+func (c *Conn) DownloadMessage(ctx context.Context, msg *tg.Message, destDir string, maxBytes int64) (*Downloaded, error) {
+	msgID := msg.ID
 	f := File(msg)
 	if f == nil {
 		label := MediaLabel(msg)
@@ -293,7 +342,7 @@ func (c *Conn) DownloadFile(ctx context.Context, t Target, msgID int, destDir st
 	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		return nil, err
 	}
-	target := filepath.Join(destDir, fmt.Sprintf("%d-%s", msgID, safeName(name)))
+	target := filepath.Join(destDir, fmt.Sprintf("%d-%d-%s", msgID, mediaID(msg), safeName(name)))
 	cached := false
 	if st, err := os.Stat(target); err == nil && st.Size() == f.Size {
 		cached = true

@@ -154,6 +154,12 @@ type accountNoteIn struct {
 	DeleteID string `json:"delete_id,omitempty" jsonschema:"убрать свою заметку с этим id (тогда text не нужен)"`
 }
 
+type requestSpoilerIn struct {
+	Chat       string `json:"chat" jsonschema:"alias из tg_list_chats"`
+	MessageIDs []int  `json:"message_ids" jsonschema:"id сообщений со spoiler_hidden, от 1 до 10"`
+	Reason     string `json:"reason" jsonschema:"зачем заглянуть под спойлер — владелец решает по этому"`
+}
+
 type requestAccessIn struct {
 	Account string `json:"account,omitempty" jsonschema:"аккаунт, чей чат (по умолчанию основной)"`
 	ChatID  int64  `json:"chat_id,omitempty" jsonschema:"id чата из tg_folder_chats (один чат)"`
@@ -220,7 +226,7 @@ type deleteFolderIn struct {
 }
 
 type waitAccessIn struct {
-	RequestID  string `json:"request_id" jsonschema:"id запроса из tg_request_access"`
+	RequestID  string `json:"request_id" jsonschema:"id запроса из tg_request_access или tg_request_spoiler"`
 	TimeoutSec int    `json:"timeout_sec,omitempty" jsonschema:"сколько ждать, секунд (по умолчанию 300)"`
 }
 
@@ -510,7 +516,7 @@ send=true — с отправкой. Ждать решение — tg_wait_acces
 			})
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "tg_wait_access", Description: `Ждать решение владельца по tg_request_access: granted (alias, права), denied (не повторяй), waiting (не отказ, придёт уведомлением).`},
+	mcp.AddTool(server, &mcp.Tool{Name: "tg_wait_access", Description: `Ждать решение владельца по tg_request_access или tg_request_spoiler: granted, denied (не повторяй), waiting (не отказ, придёт уведомлением).`},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in waitAccessIn) (*mcp.CallToolResult, any, error) {
 			timeout := in.TimeoutSec
 			if timeout == 0 {
@@ -605,6 +611,13 @@ send=true — с отправкой. Ждать решение — tg_wait_acces
 		func(ctx context.Context, _ *mcp.CallToolRequest, in transcribeIn) (*mcp.CallToolResult, any, error) {
 			return run(ctx, 7*time.Minute, func(ctx context.Context, s *config.Settings) (*omap.Map, error) {
 				return core.TranscribeMessage(ctx, s, in.Chat, in.MessageID, in.Engine)
+			})
+		})
+
+	mcp.AddTool(server, &mcp.Tool{Name: "tg_request_spoiler", Description: `Попросить владельца (кнопка в боте) открыть спойлеры сообщений (spoiler_hidden в tg_read_chat). Ждать — tg_wait_access(request_id), затем перечитать. Без нужды не проси.`},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in requestSpoilerIn) (*mcp.CallToolResult, any, error) {
+			return run(ctx, 2*time.Minute, func(ctx context.Context, s *config.Settings) (*omap.Map, error) {
+				return core.RequestSpoiler(ctx, s, in.Chat, in.MessageIDs, in.Reason)
 			})
 		})
 

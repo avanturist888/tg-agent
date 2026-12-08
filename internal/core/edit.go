@@ -98,6 +98,9 @@ var fetchEditOld = func(ctx context.Context, s *config.Settings, rule config.Cha
 			return &Bad{Msg: "Это сообщение — файл без текста; tg_edit_message правит только текст."}
 		}
 		old = tgc.MessageText(msg)
+		if tgc.HasSpoilers(msg) && !spoilerAllowFunc(s, peerID)(msg) {
+			old = tgc.MaskMessageText(msg) // прежний текст уходит агенту и в карточку
+		}
 		return nil
 	})
 	return old, peerID, err

@@ -68,6 +68,9 @@ type VoteSpec struct {
 	Options   []int    `json:"options"`
 	Question  string   `json:"question"`
 	Labels    []string `json:"labels"`
+	// SpoilersMasked — Question и Labels записаны со спойлерами под маской
+	// (черновики до TG-58 — нет: их тексты агенту не показываются)
+	SpoilersMasked bool `json:"spoilers_masked,omitempty"`
 }
 
 // BotSpec — не сообщение, а действие в BotFather (tg_botfather): служба сама

@@ -14,7 +14,18 @@ import (
 type BotReply struct {
 	Step string // что отправили
 	ID   int    // id ответа
-	Text string
+	Text string // полный текст — для внутренней обработки (токены, отказ)
+	// Shown — текст для агента: спойлеры под маской (Visible)
+	Shown string
+}
+
+// Visible — текст ответа для агента: со спойлерами под маской. Shown пуст
+// только у пустого текста (или у ответа, собранного не из сообщения).
+func (r BotReply) Visible() string {
+	if r.Shown != "" {
+		return r.Shown
+	}
+	return r.Text
 }
 
 // BotDialog — отправить шаги по одному, после каждого дождаться ответа.
@@ -79,7 +90,7 @@ func (c *Conn) waitReplies(ctx context.Context, t Target, after int) ([]BotReply
 			if !ok || m.Out || m.ID <= last {
 				continue
 			}
-			out = append(out, BotReply{ID: m.ID, Text: m.Message})
+			out = append(out, BotReply{ID: m.ID, Text: m.Message, Shown: MaskMessageText(m)})
 			fresh++
 		}
 		switch {

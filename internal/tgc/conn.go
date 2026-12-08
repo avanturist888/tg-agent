@@ -200,14 +200,21 @@ func NewLoginClient(s *config.Settings) (*telegram.Client, error) {
 	return newClient(s, newUpdateHub(), newGuardedStorage(s, true, nil))
 }
 
+// transcribeKey — ключ ожидания апдейта расшифровки: у двух супергрупп номера
+// сообщений могут совпадать, поэтому одного msgID мало.
+type transcribeKey struct {
+	peer  int64
+	msgID int
+}
+
 // updateHub раздаёт апдейты тем, кто их ждёт (расшифровка голосовых).
 type updateHub struct {
 	mu      sync.Mutex
-	waiting map[int]chan *tg.UpdateTranscribedAudio
+	waiting map[transcribeKey]chan *tg.UpdateTranscribedAudio
 }
 
 func newUpdateHub() *updateHub {
-	return &updateHub{waiting: map[int]chan *tg.UpdateTranscribedAudio{}}
+	return &updateHub{waiting: map[transcribeKey]chan *tg.UpdateTranscribedAudio{}}
 }
 
 func (h *updateHub) Handle(_ context.Context, u tg.UpdatesClass) error {
@@ -230,8 +237,12 @@ func (h *updateHub) Handle(_ context.Context, u tg.UpdatesClass) error {
 
 // transcribed — доставить кусок расшифровки тому, кто её ждёт.
 func (h *updateHub) transcribed(t *tg.UpdateTranscribedAudio) {
+	if t == nil || t.Peer == nil {
+		return
+	}
+	k := transcribeKey{peer: MarkedPeerID(t.Peer), msgID: t.MsgID}
 	h.mu.Lock()
-	ch := h.waiting[t.MsgID]
+	ch := h.waiting[k]
 	h.mu.Unlock()
 	if ch != nil {
 		select {
@@ -241,14 +252,15 @@ func (h *updateHub) transcribed(t *tg.UpdateTranscribedAudio) {
 	}
 }
 
-func (h *updateHub) watchTranscribed(msgID int) (<-chan *tg.UpdateTranscribedAudio, func()) {
+func (h *updateHub) watchTranscribed(peer int64, msgID int) (<-chan *tg.UpdateTranscribedAudio, func()) {
+	k := transcribeKey{peer: peer, msgID: msgID}
 	ch := make(chan *tg.UpdateTranscribedAudio, 16)
 	h.mu.Lock()
-	h.waiting[msgID] = ch
+	h.waiting[k] = ch
 	h.mu.Unlock()
 	return ch, func() {
 		h.mu.Lock()
-		delete(h.waiting, msgID)
+		delete(h.waiting, k)
 		h.mu.Unlock()
 	}
 }

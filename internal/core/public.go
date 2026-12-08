@@ -121,7 +121,7 @@ func resolveReadTarget(ctx context.Context, s *config.Settings, c *tgc.Conn, rul
 	if err != nil {
 		return tgc.Target{}, err
 	}
-	if publicChannelDenied(s, -(tgChannelShift+t.ID), rule.Alias) {
+	if publicChannelDenied(s, -(tgChannelShift + t.ID), rule.Alias) {
 		return tgc.Target{}, denied("Канал '%s' исключён из доступа.", rule.Alias)
 	}
 	return t, nil
@@ -135,19 +135,13 @@ func resolveReadTargetTitled(ctx context.Context, s *config.Settings, c *tgc.Con
 	if err != nil {
 		return tgc.Target{}, err
 	}
-	if publicChannelDenied(s, -(tgChannelShift+t.ID), rule.Alias) {
+	if publicChannelDenied(s, -(tgChannelShift + t.ID), rule.Alias) {
 		return tgc.Target{}, denied("Канал '%s' исключён из доступа.", rule.Alias)
 	}
 	if rule.Title == "" && title != "" {
 		rule.Title = title
 	}
 	return t, nil
-}
-
-// publicCacheAlias — изолированный ключ кэша расшифровок для внешнего публичного
-// канала (по channel ID, чтобы смена владельца @username не подмешала чужой кэш).
-func publicCacheAlias(channelID int64) string {
-	return "_public:" + strconv.FormatInt(channelID, 10)
 }
 
 // publicDownloadsDir — изолированный каталог загрузок для внешнего публичного

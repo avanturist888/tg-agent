@@ -155,7 +155,7 @@ func FolderChats(ctx context.Context, s *config.Settings, folder string) (*omap.
 	}
 	pending := map[int64]string{}
 	for _, r := range loadAccess(s) {
-		if r.Status == accessPending {
+		if r.Status == accessPending && r.Scope == "" {
 			pending[r.Peer] = r.ID
 		}
 	}
@@ -187,7 +187,8 @@ func FolderChats(ctx context.Context, s *config.Settings, folder string) (*omap.
 type accessRequest struct {
 	ID string `json:"id"`
 	// Scope — о чём просят: "" — один чат, иначе scopeFolder, scopePublic,
-	// scopeManage или scopeLeave (покинуть чужую папку-ссылку)
+	// scopeManage, scopeLeave (покинуть чужую папку-ссылку) или
+	// scopeSpoiler (открыть спойлеры сообщений чата Peer — Spoilers)
 	Scope  string   `json:"scope,omitempty"`
 	Folder string   `json:"folder,omitempty"` // id папки (scopeFolder)
 	Count  int      `json:"count,omitempty"`  // сколько чатов в группе на момент запроса
@@ -195,6 +196,9 @@ type accessRequest struct {
 	// Members — состав папки-ссылки на момент запроса (scopeLeave): по
 	// нажатию папка должна быть той же, а не новой с тем же номером
 	Members []int64 `json:"members,omitempty"`
+	// Spoilers — сообщения со спойлерами (scopeSpoiler) и их отпечатки на
+	// момент запроса: согласие владельца — ровно на них
+	Spoilers []spoilerItem `json:"spoilers,omitempty"`
 	// Outcome — почему запрос закрыт без выполнения (accessStale)
 	Outcome  string      `json:"outcome,omitempty"`
 	Peer     int64       `json:"peer"`
@@ -246,7 +250,7 @@ func loadAccess(s *config.Settings) map[string]*accessRequest {
 }
 
 // saveAccessDecision — запись решения владельца (тесты подменяют сбоем).
-var saveAccessDecision = editAccess
+var saveAccessDecision = editAccessDecision
 
 // loadAccessErr — запросы доступа; сбой базы — ошибкой, а не «запросов нет».
 func loadAccessErr(s *config.Settings) (map[string]*accessRequest, error) {
@@ -337,7 +341,7 @@ func RequestAccess(ctx context.Context, s *config.Settings, chatID int64, read, 
 	}
 	// такой же запрос ещё ждёт кнопки — вторую карточку не шлём
 	for _, r := range loadAccess(s) {
-		if r.Status == accessPending && r.Peer == chatID && (r.Read || !read) && (r.Send || !send) {
+		if r.Status == accessPending && r.Scope == "" && r.Peer == chatID && (r.Read || !read) && (r.Send || !send) {
 			if _, err := adoptOrphan(ctx, s, r.ID); err != nil { // карточка того запроса не ушла — отправить
 				return nil, err
 			}
@@ -401,6 +405,9 @@ func accessCardMarkdown(r *accessRequest, existing *config.ChatRule, status stri
 }
 
 func accessKeyboard(s *config.Settings, r *accessRequest) map[string]any {
+	if r.Scope == scopeSpoiler {
+		return spoilerKeyboard(s, r)
+	}
 	p := s.CallbackPrefix() + "a:" + r.ID + ":"
 	var rows [][]map[string]string
 	if r.Scope == scopePublic || r.Scope == scopeManage || r.Scope == scopeLeave {
@@ -430,16 +437,43 @@ func accessKeyboard(s *config.Settings, r *accessRequest) map[string]any {
 // сиротой, карточку пришлёт уборка, а нажатие по уже ушедшей найдёт его.
 // false — карточка пока не ушла.
 func publishAccess(ctx context.Context, s *config.Settings, req *accessRequest, existing *config.ChatRule) (bool, error) {
+	_, sent, err := publishAccessOnce(ctx, s, req, existing, nil)
+	return sent, err
+}
+
+// publishAccessOnce — publishAccess, но если в базе уже ждёт кнопки
+// равноценный запрос (dup), новый не пишется и карточка не шлётся: вернётся
+// id того запроса. Проверка и запись — одной транзакцией, поэтому два
+// одновременных одинаковых запроса не дадут двух карточек.
+func publishAccessOnce(ctx context.Context, s *config.Settings, req *accessRequest, existing *config.ChatRule,
+	dup func(*accessRequest) bool) (dupID string, sent bool, err error) {
 	req.PubPID, req.PubSince = os.Getpid(), pubNow()
 	if err := editAccess(s, func(m map[string]*accessRequest) bool {
+		dupID = ""
+		if dup != nil {
+			for id, r := range m {
+				if r != nil && r.Status == accessPending && dup(r) {
+					dupID = id
+					return false
+				}
+			}
+		}
 		for m[req.ID] != nil { // id случайный: не занять чужой
 			req.ID = outbox.NewID()
 		}
 		m[req.ID] = req
 		return true
 	}); err != nil {
-		return false, err
+		return "", false, err
 	}
+	if dupID != "" {
+		return dupID, false, nil
+	}
+	sent, err = sendPublishedAccess(ctx, s, req, existing)
+	return "", sent, err
+}
+
+func sendPublishedAccess(ctx context.Context, s *config.Settings, req *accessRequest, existing *config.ChatRule) (bool, error) {
 	card, err := sendAccessCard(ctx, s, req, existing)
 	if err != nil {
 		logEvent(s, "access_card_failed", "request_id", req.ID, "error", err.Error())
@@ -539,6 +573,9 @@ func publishOrphanAccess(ctx context.Context, s *config.Settings) {
 var sendAccessCard = postAccessCard // тесты подменяют
 
 func postAccessCard(ctx context.Context, s *config.Settings, r *accessRequest, existing *config.ChatRule) (int64, error) {
+	if r.Scope == scopeSpoiler {
+		return postSpoilerCard(ctx, s, r)
+	}
 	var msg struct {
 		MessageID int64 `json:"message_id"`
 	}
@@ -566,10 +603,15 @@ var finishAccessCard = func(ctx context.Context, s *config.Settings, r *accessRe
 		}
 		return true
 	}
-	err := bot.Call(ctx, s, "editMessageText", map[string]any{
-		"chat_id": s.ApprovalChatID, "message_id": r.CardID,
-		"rich_message": map[string]string{"markdown": accessCardMarkdown(r, nil, status)},
-	}, nil)
+	var err error
+	if r.Scope == scopeSpoiler {
+		err = editSpoilerCard(ctx, s, r, status)
+	} else {
+		err = bot.Call(ctx, s, "editMessageText", map[string]any{
+			"chat_id": s.ApprovalChatID, "message_id": r.CardID,
+			"rich_message": map[string]string{"markdown": accessCardMarkdown(r, nil, status)},
+		}, nil)
+	}
 	if err != nil {
 		logEvent(s, "card_edit_failed", "request_id", r.ID, "error", err.Error())
 		_ = bot.Call(ctx, s, "editMessageReplyMarkup", map[string]any{"chat_id": s.ApprovalChatID, "message_id": r.CardID}, nil)
@@ -606,8 +648,11 @@ func handleAccessCallback(ctx context.Context, s *config.Settings, q *bot.Callba
 		return nil
 	}
 	var status, reply string
-	switch verdict {
-	case "rwa", "rw", "r":
+	switch {
+	case r.Scope == scopeSpoiler:
+		// согласие (spoiler_grants) запишет saveAccessDecision вместе с решением
+		status, reply = decideSpoiler(r, verdict)
+	case verdict == "rwa" || verdict == "rw" || verdict == "r":
 		read, send, auto := true, verdict != "r", verdict == "rwa"
 		if !r.Read && send {
 			read = false // просили только отправку
@@ -838,6 +883,9 @@ var tellAgentAccess = func(ctx context.Context, r *accessRequest) bool {
 	text := fmt.Sprintf("tg-agent: владелец отказал в доступе к чату «%s» (запрос %s). Не проси снова без новой просьбы владельца.", r.Title, r.ID)
 	if r.Scope != "" {
 		text = setDecisionText(s, r)
+		if r.Scope == scopeSpoiler {
+			text = spoilerDecisionText(s, r)
+		}
 	} else if r.Status == accessGranted {
 		text = fmt.Sprintf("tg-agent: владелец открыл чат «%s» (запрос %s): alias %q, %s. "+
 			"Обращайся к нему по alias, правила — в tg_list_chats.", r.Title, r.ID, s.Ref(r.Alias), grantedRights(r))
@@ -879,6 +927,9 @@ func WaitAccess(ctx context.Context, s *config.Settings, id string, timeoutSec i
 	r := loadAccess(s)[id]
 	if r == nil {
 		return nil, errors.New("запрос пропал")
+	}
+	if r.Scope == scopeSpoiler {
+		return spoilerWaitResult(s, r), nil
 	}
 	if r.Scope != "" {
 		return setWaitResult(s, r), nil

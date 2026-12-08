@@ -234,7 +234,7 @@ func peerID(p tg.PeerClass) (int64, string) {
 }
 
 // PollOptions — опрос сообщения msgID: варианты (байты option) и сам
-// опрос для агента. Ошибка NotPoll — это не опрос.
+// опрос для агента (спойлеры — с масками). Ошибка NotPoll — это не опрос.
 func (c *Conn) PollOptions(ctx context.Context, t Target, msgID int) ([][]byte, *omap.Map, error) {
 	m, _, err := c.Message(ctx, t, msgID)
 	if err != nil {
@@ -253,6 +253,9 @@ func (c *Conn) PollOptions(ctx context.Context, t Target, msgID int) ([][]byte, 
 		if pa, ok := a.(*tg.PollAnswer); ok {
 			opts = append(opts, pa.Option)
 		}
+	}
+	if HasSpoilers(msg) {
+		msg = hideSpoilers(msg) // голосованию спойлеры не нужны: агенту и в карточку — с масками
 	}
 	return opts, PollInfo(msg), nil
 }
