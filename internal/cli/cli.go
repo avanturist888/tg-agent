@@ -395,11 +395,24 @@ func cmdAllow(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, "--auto работает только вместе с --send.")
 		return 2
 	}
+	var hasID, hasMatch bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "id":
+			hasID = true
+		case "match":
+			hasMatch = true
+		}
+	})
 	s, err := settings()
 	if err != nil {
 		return fail(err)
 	}
 	if rule, exists := findAlias(s, alias); exists && rule.Via != "" {
+		if hasMatch || (hasID && !samePeer(rule.Peer, *id)) {
+			fmt.Fprintf(os.Stderr, "Алиас '%s' уже занят другим чатом (из группы %s, peer %v).\n", alias, rule.Via, rule.Peer)
+			return 1
+		}
 		// чат из группы: свои права — отдельным [[chat]] с тем же alias
 		c := chatsfile.Chat{Alias: rule.Alias, Peer: rule.Peer, Title: rule.Title, Read: !*noRead, Send: *send, Auto: *auto, Note: *note}
 		if err := chatsfile.Add(c); err != nil {
@@ -409,7 +422,7 @@ func cmdAllow(ctx context.Context, args []string) int {
 		return 0
 	}
 	if _, exists := findAlias(s, alias); exists {
-		if *id != "" || *match != "" {
+		if hasID || hasMatch {
 			fmt.Fprintf(os.Stderr, "Алиас '%s' уже занят другим чатом.\n", alias)
 			return 1
 		}
@@ -510,6 +523,30 @@ func findAlias(s *config.Settings, alias string) (config.ChatRule, bool) {
 		}
 	}
 	return config.ChatRule{}, false
+}
+
+// samePeer — совпадает ли --id из CLI с peer уже известного правила.
+func samePeer(rulePeer any, rawID string) bool {
+	rawID = strings.TrimSpace(rawID)
+	if rawID == "" {
+		return false
+	}
+	switch p := rulePeer.(type) {
+	case int64:
+		n, err := strconv.ParseInt(rawID, 10, 64)
+		return err == nil && n == p
+	case int:
+		n, err := strconv.ParseInt(rawID, 10, 64)
+		return err == nil && n == int64(p)
+	case string:
+		p = strings.TrimSpace(p)
+		if pn, err := strconv.ParseInt(p, 10, 64); err == nil {
+			n, err2 := strconv.ParseInt(rawID, 10, 64)
+			return err2 == nil && n == pn
+		}
+		return strings.EqualFold(strings.TrimPrefix(p, "@"), strings.TrimPrefix(rawID, "@"))
+	}
+	return false
 }
 
 func cmdDeny(ctx context.Context, args []string) int {
