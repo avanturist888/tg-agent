@@ -1,5 +1,5 @@
 ﻿# Install a verified worker package; never compile on the laptop.
-param([Parameter(Mandatory=$true)][string]$Artifacts, [switch]$ValidateOnly, [string]$BaselinePath)
+param([Parameter(Mandatory=$true)][string]$Artifacts, [switch]$ValidateOnly, [string]$BaselinePath, [ValidateRange(1, 100)][int]$KeepOld = 3)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Artifacts = (Resolve-Path -LiteralPath $Artifacts).Path
@@ -30,6 +30,45 @@ function Assert-InstallationBaseline([string]$Path) {
             throw "Local binary changed since baseline: $($f.name)"
         }
     }
+}
+function Remove-OldBackups([string]$BinDir, [string[]]$ExpectedNames, [int]$Keep, [string]$CurrentStamp) {
+    $allowed = @{}
+    foreach ($name in $ExpectedNames) {
+        $base = [regex]::Escape([IO.Path]::GetFileNameWithoutExtension($name))
+        $ext = [regex]::Escape([IO.Path]::GetExtension($name))
+        $allowed[$name] = '^' + $base + '\.old-([0-9]{8}-[0-9]{6}(?:-[0-9]+)?)' + $ext + '$'
+    }
+    $patterns = @($allowed.Values)
+    $groups = @(Get-ChildItem -LiteralPath $BinDir -File -ErrorAction SilentlyContinue |
+        Where-Object {
+            -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        } |
+        ForEach-Object {
+            $stamp = $null
+            foreach ($p in $patterns) {
+                if ($_.Name -imatch $p) { $stamp = $matches[1]; break }
+            }
+            if ($stamp) { [pscustomobject]@{ Stamp = $stamp; File = $_ } }
+        } |
+        Group-Object Stamp |
+        Sort-Object Name -Descending)
+    $removed = 0
+    $kept = 0
+    foreach ($g in $groups) {
+        if ($g.Name -eq $CurrentStamp -or $kept -lt $Keep) {
+            $kept++
+            continue
+        }
+        foreach ($item in $g.Group) {
+            try {
+                Remove-Item -LiteralPath $item.File.FullName -Force -ErrorAction Stop
+                $removed++
+            } catch {
+                # File may still be held by an older MCP proxy process; next install will clean it up.
+            }
+        }
+    }
+    return $removed
 }
 Push-Location $Root
 try {
@@ -134,6 +173,8 @@ try {
         Write-Host 'Ранее работающих служб нет; остановленные службы не запускаются.'
     }
     if ($startErrors.Count) { throw ("Service restart failed:`n" + ($startErrors -join "`n")) }
+    $pruned = Remove-OldBackups -BinDir (Join-Path $Root 'bin') -ExpectedNames $expected -Keep $KeepOld -CurrentStamp $stamp
+    if ($pruned -gt 0) { Write-Host "Удалено устаревших резервных файлов: $pruned (оставлено последних поколений: $KeepOld)." }
     Write-Host "Файлы установлены: $(Join-Path $Root 'bin'), сборка $build; прежние файлы: *.old-$stamp.*"
 } finally {
     if ($installLock) { $installLock.Dispose() }
