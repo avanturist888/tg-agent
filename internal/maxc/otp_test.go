@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -182,6 +183,14 @@ func TestDialTCPMobileAndResolveOTP(t *testing.T) {
 					"profile": map[string]any{"contact": map[string]any{"id": int64(100001), "names": []any{map[string]any{"name": "Test User"}}}},
 				}
 			case OpWebAppInitData:
+				var req map[string]any
+				_ = f.Decode(&req)
+				if sp, _ := req["startParam"].(string); strings.HasSuffix(sp, "-badurl") {
+					resp = map[string]any{
+						"url": "https://b2bapi.max.ru/otp-web-app/index.html#WebAppData=user%3D1%26hash%3DSECRET_HASH%zz&x=1",
+					}
+					break
+				}
 				// Вложенные %26 и %257B проверяют, что u.EscapedFragment() не обрезает WebAppData.
 				resp = map[string]any{
 					"url": "https://b2bapi.max.ru/otp-web-app/index.html#WebAppData=ip%3D1.2.3.4%26hash%3Dabc123%26user%3D%257B%2522id%2522%253A1%257D&WebAppPlatform=android&WebAppVersion=26.37.1&WebAppDeviceName=samsung+SM-G991B+Android+14",
@@ -249,6 +258,12 @@ func TestDialTCPMobileAndResolveOTP(t *testing.T) {
 	}
 	if gotPlatform != "android" || gotDeviceID != "fp-test-uuid" || gotChannel != "2" {
 		t.Fatalf("headers=(%q, %q, %q)", gotPlatform, gotDeviceID, gotChannel)
+	}
+	badSP := sp + "-badurl"
+	if _, err := c.ResolveOTP(ctx, otpSrv.Client(), 299060099, VerificationCodesBotID, badSP, sess.OTPFingerprint); err == nil {
+		t.Fatal("expected error for malformed mini-app url")
+	} else if strings.Contains(err.Error(), "SECRET_HASH") || strings.Contains(err.Error(), "WebAppData") {
+		t.Fatalf("malformed url error leaked WebAppData: %v", err)
 	}
 	select {
 	case err := <-serverErr:

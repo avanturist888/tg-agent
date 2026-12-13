@@ -145,12 +145,16 @@ func maxForwardNotify(s *config.Settings, ev maxc.Event) {
 	if maxNotifyMarkSeen(ev.ChatID, m.ID) {
 		return
 	}
-	if hasOTP && cl != nil {
+	if hasOTP {
 		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if c, err := cl.Conn(rctx); err == nil && c != nil {
-			if resolved := maxResolveOTP(rctx, c, ev.ChatID, m); resolved != "" {
-				text = resolved
+		var c *maxc.Conn
+		if cl != nil {
+			if conn, err := cl.Conn(rctx); err == nil {
+				c = conn
 			}
+		}
+		if resolved, _ := maxResolveOTP(rctx, s, c, ev.ChatID, m); resolved != "" {
+			text = resolved
 		}
 		rcancel()
 	}

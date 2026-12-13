@@ -309,15 +309,24 @@ func maxReadChat(ctx context.Context, s *config.Settings, rule config.ChatRule, 
 	}
 	out := make([]*omap.Map, len(kept))
 	for i, m := range kept {
-		if resolved := maxResolveOTP(ctx, c, chatID, &m); resolved != "" {
-			m.Text = resolved
-		}
-		out[i] = maxSerialize(ctx, c, m)
+		out[i] = maxMessageItem(ctx, s, c, chatID, m)
 	}
 	if o.Transcribe {
 		maxAttachTranscripts(ctx, s, rule, c, chatID, kept, out)
 	}
 	return out, nil
+}
+
+func maxMessageItem(ctx context.Context, s *config.Settings, c *maxc.Conn, chatID int64, m maxc.Message) *omap.Map {
+	resolved, otpErr := maxResolveOTP(ctx, s, c, chatID, &m)
+	if resolved != "" {
+		m.Text = resolved
+	}
+	item := maxSerialize(ctx, c, m)
+	if otpErr != "" {
+		item.Set("otp_error", otpErr)
+	}
+	return item
 }
 
 const maxOTPCacheCap = 64
@@ -329,16 +338,41 @@ var maxOTPCache struct {
 	pos  int
 }
 
+var maxResolveOTPFn = func(ctx context.Context, c *maxc.Conn, chatID, botID int64, startParam, fp string) (string, error) {
+	return c.ResolveOTP(ctx, nil, chatID, botID, startParam, fp)
+}
+
+func sanitizeOTPError(err error, secrets ...string) string {
+	if err == nil {
+		return "пустой ответ мини-приложения кода"
+	}
+	msg := strings.TrimSpace(err.Error())
+	if msg == "" {
+		return "ошибка раскрытия кода"
+	}
+	for _, sec := range secrets {
+		if sec != "" {
+			msg = strings.ReplaceAll(msg, sec, "***")
+		}
+	}
+	if r := []rune(msg); len(r) > 240 {
+		msg = string(r[:240]) + "…"
+	}
+	return msg
+}
+
 // maxResolveOTP — если сообщение содержит кнопку verificationcodes_bot
 // («Посмотреть код») и у профиля задан otp_fingerprint доверенного устройства,
 // раскрывает текст с кодом через мини-приложение и кэширует по (chatID, msgID).
-func maxResolveOTP(ctx context.Context, c *maxc.Conn, chatID int64, m *maxc.Message) string {
+// При сбое пишет max_otp_failed в аудит (без кода и секретов) и возвращает
+// безопасное описание ошибки для ответа агенту.
+func maxResolveOTP(ctx context.Context, s *config.Settings, c *maxc.Conn, chatID int64, m *maxc.Message) (string, string) {
 	if m == nil || len(m.Attaches) == 0 {
-		return ""
+		return "", ""
 	}
 	botID, startParam, ok := maxc.FindOTPButton(m.Attaches)
 	if !ok {
-		return ""
+		return "", ""
 	}
 	key := maxNotifyKey{chatID: chatID, msgID: m.ID}
 	if m.ID != 0 {
@@ -346,20 +380,36 @@ func maxResolveOTP(ctx context.Context, c *maxc.Conn, chatID int64, m *maxc.Mess
 		cached, hit := maxOTPCache.vals[key]
 		maxOTPCache.Unlock()
 		if hit {
-			return cached
+			return cached, ""
 		}
 	}
 	maxRT.Lock()
 	fp := maxRT.otpFP
 	maxRT.Unlock()
-	if fp == "" || c == nil {
-		return ""
+	if fp == "" {
+		errMsg := "нет otp_fingerprint доверенного устройства в сессии MAX"
+		if s != nil {
+			logEvent(s, "max_otp_failed", "chat_id", chatID, "msg_id", m.ID, "error", errMsg)
+		}
+		return "", errMsg
+	}
+	if c == nil {
+		errMsg := "нет соединения с MAX для раскрытия кода"
+		if s != nil {
+			logEvent(s, "max_otp_failed", "chat_id", chatID, "msg_id", m.ID, "error", errMsg)
+		}
+		return "", errMsg
 	}
 	rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	text, err := c.ResolveOTP(rctx, nil, chatID, botID, startParam, fp)
+	text, err := maxResolveOTPFn(rctx, c, chatID, botID, startParam, fp)
+	text = strings.TrimSpace(text)
 	if err != nil || text == "" {
-		return ""
+		errMsg := sanitizeOTPError(err, fp, startParam)
+		if s != nil {
+			logEvent(s, "max_otp_failed", "chat_id", chatID, "msg_id", m.ID, "error", errMsg)
+		}
+		return "", errMsg
 	}
 	if m.ID != 0 {
 		maxOTPCache.Lock()
@@ -375,7 +425,7 @@ func maxResolveOTP(ctx context.Context, c *maxc.Conn, chatID int64, m *maxc.Mess
 		maxOTPCache.pos = (maxOTPCache.pos + 1) % maxOTPCacheCap
 		maxOTPCache.Unlock()
 	}
-	return text
+	return text, ""
 }
 
 // Id сообщения MAX — время в мс, сдвинутое на 16 бит, плюс счётчик: около

@@ -155,11 +155,11 @@ func (c *Conn) ResolveOTP(ctx context.Context, httpClient *http.Client, chatID, 
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return "", fmt.Errorf("maxc: url мини-приложения: %w", err)
+		return "", errors.New("maxc: некорректный url мини-приложения")
 	}
 	frag, err := url.ParseQuery(u.EscapedFragment())
 	if err != nil {
-		return "", fmt.Errorf("maxc: fragment мини-приложения: %w", err)
+		return "", errors.New("maxc: некорректный fragment мини-приложения")
 	}
 	initData := frag.Get("WebAppData")
 	if initData == "" {
