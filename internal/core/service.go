@@ -1848,7 +1848,7 @@ func ListDrafts(s *config.Settings, status string) (*omap.Map, error) {
 // CancelDraft — tg_cancel_draft / tg reject.
 func CancelDraft(ctx context.Context, s *config.Settings, draftID, by string) (*omap.Map, error) {
 	box := outbox.New(s.DataDir())
-	if s.Agent != nil {
+	if s.Agent != nil || len(s.HiddenChats) > 0 {
 		cur, err := box.Get(draftID)
 		if err != nil {
 			return nil, err
@@ -1856,7 +1856,9 @@ func CancelDraft(ctx context.Context, s *config.Settings, draftID, by string) (*
 		if err := visibleDraft(s, cur); err != nil {
 			return nil, err
 		}
-		by = draftOrigin(s)
+		if s.Agent != nil {
+			by = draftOrigin(s)
+		}
 	}
 	d, err := box.Cancel(draftID, by)
 	if err != nil {

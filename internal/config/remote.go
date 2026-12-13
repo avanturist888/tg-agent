@@ -208,8 +208,12 @@ func (s *Settings) Restrict(a *Agent) *Settings {
 		allowed[strings.ToLower(strings.TrimSpace(c))] = true
 	}
 	for _, alias := range s.ChatOrder {
+		r := s.Chats[alias]
+		if len(r.Projects) > 0 {
+			continue // чаты с привязкой к локальному проекту контейнеру не выдаём
+		}
 		if allowed[strings.ToLower(alias)] {
-			cp.Chats[alias] = s.Chats[alias]
+			cp.Chats[alias] = r
 			cp.ChatOrder = append(cp.ChatOrder, alias)
 		}
 	}

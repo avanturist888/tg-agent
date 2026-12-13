@@ -451,8 +451,8 @@ func notifyRemote(ctx context.Context, s *config.Settings) time.Duration {
 			continue
 		}
 		rule, ok := s.Chats[sub.Chat]
-		if !ok || !rule.Read {
-			continue // чат убрали из белого списка
+		if !ok || !rule.Read || len(rule.Projects) > 0 {
+			continue // чат убрали из белого списка или ограничили локальными проектами
 		}
 		ids := idsAfter(s, sub.Chat, sub.After)
 		changes := len(sub.Edited)+len(sub.Deleted) > 0

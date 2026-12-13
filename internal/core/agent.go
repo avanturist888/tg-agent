@@ -7,10 +7,30 @@ package core
 // скачивание на диск шлюза ему не даются.
 
 import (
+	"context"
+
 	"tgagent/internal/audit"
 	"tgagent/internal/config"
 	"tgagent/internal/outbox"
+	"tgagent/internal/t3"
 )
+
+var projectOfSession = t3.ProjectOf
+
+// CallerProject — путь проекта (workspace_root) подтверждённого треда T3,
+// от которого пришёл вызов. "" — сессия не опознана, не из T3 или тред закрыт
+// (fail-closed для чатов с ограничением projects).
+func CallerProject(ctx context.Context) string {
+	a := AgentOf(ctx)
+	if a == nil || a.Session == "" {
+		return ""
+	}
+	proj, err := projectOfSession(ctx, a.Session)
+	if err != nil {
+		return ""
+	}
+	return proj
+}
 
 // logEvent — запись в аудит; у агента из контейнера — с его именем.
 func logEvent(s *config.Settings, action string, kv ...any) {
@@ -20,15 +40,18 @@ func logEvent(s *config.Settings, action string, kv ...any) {
 	_ = audit.Log(s.AuditPath(), action, kv...)
 }
 
-// visibleDraft — черновик чужого чата агенту из контейнера не виден вовсе.
+// visibleDraft — черновик чужого чата агенту из контейнера или чужому проекту не виден вовсе.
 func visibleDraft(s *config.Settings, d *outbox.Draft) error {
-	if s.Agent == nil {
-		return nil
+	if s.Agent != nil {
+		if _, ok := s.Chats[d.Chat]; ok {
+			return nil
+		}
+		return &outbox.NotFound{ID: d.ID}
 	}
-	if _, ok := s.Chats[d.Chat]; ok {
-		return nil
+	if _, hidden := s.HiddenChats[d.Chat]; hidden {
+		return &outbox.NotFound{ID: d.ID}
 	}
-	return &outbox.NotFound{ID: d.ID}
+	return nil
 }
 
 // draftOrigin — кто создал черновик: на карточке видно имя агента из контейнера.

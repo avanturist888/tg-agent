@@ -143,6 +143,9 @@ func LoadSets(path string) ([]ChatSet, Manage, error) {
 			return nil, m, cfgErr("%s: %s описана дважды", path, set.Label())
 		}
 		seen[set.Key] = true
+		if entry["projects"] != nil {
+			return nil, m, cfgErr("%s: %s: поле projects поддерживается только в [[chat]]", path, set.Label())
+		}
 		ex, err := excludeList(entry["exclude"])
 		if err != nil {
 			return nil, m, cfgErr("%s: %s: %v", path, set.Label(), err)
@@ -156,6 +159,9 @@ func LoadSets(path string) ([]ChatSet, Manage, error) {
 		if truthy(valueOr(raw.Public, "send", false)) {
 			return nil, m, cfgErr("%s: [public_channels] — только чтение; писать в канал можно, "+
 				"только открыв его отдельным [[chat]] с send = true", path)
+		}
+		if raw.Public["projects"] != nil {
+			return nil, m, cfgErr("%s: [public_channels]: поле projects поддерживается только в [[chat]]", path)
 		}
 		ex, err := excludeList(raw.Public["exclude"])
 		if err != nil {

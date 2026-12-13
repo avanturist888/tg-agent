@@ -310,6 +310,11 @@ func RequestAccess(ctx context.Context, s *config.Settings, chatID int64, read, 
 		if info, err = n.chatInfo(ctx, chatID); err != nil {
 			return nil, err
 		}
+		for _, r := range s.HiddenChats {
+			if id, e := n.ruleChatID(r); e == nil && id == chatID {
+				return nil, denied("Чат '%s' закреплён за другим проектом и недоступен этой сессии.", info.Title)
+			}
+		}
 		for _, r := range s.Rules() {
 			if id, e := n.ruleChatID(r); e == nil && id == chatID {
 				existing = &r
@@ -321,6 +326,11 @@ func RequestAccess(ctx context.Context, s *config.Settings, chatID int64, read, 
 			var err error
 			if info, err = c.ChatInfo(ctx, chatID); err != nil {
 				return &Bad{Msg: fmt.Sprintf("Чат %d не найден среди чатов аккаунта: %v", chatID, err)}
+			}
+			for _, r := range s.HiddenChats {
+				if ruleMarkedID(r, c) == chatID {
+					return denied("Чат '%s' закреплён за другим проектом и недоступен этой сессии.", info.Title)
+				}
 			}
 			for _, r := range s.Rules() {
 				if ruleMarkedID(r, c) == chatID {
@@ -815,6 +825,10 @@ func grantedRights(r *accessRequest) string {
 // grantAccess — дописать чат в белый список (или расширить права). Возвращает alias.
 func grantAccess(s *config.Settings, r *accessRequest, read, send, auto bool) (string, error) {
 	for _, rule := range s.Rules() {
+		if len(rule.Projects) > 0 && (rulePeerID(rule) == r.Peer ||
+			(r.Username != "" && strings.EqualFold(strings.TrimPrefix(rule.PeerString(), "@"), strings.TrimPrefix(r.Username, "@")))) {
+			return "", denied("Чат '%s' закреплён за проектом — измените его в config/chats.toml вручную.", rule.Alias)
+		}
 		if rulePeerID(rule) == r.Peer && rule.Via != "" {
 			// чат открыт через группу — свои права ему даёт отдельный [[chat]]
 			// с тем же alias: явное правило главнее группы

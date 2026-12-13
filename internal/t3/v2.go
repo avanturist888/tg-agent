@@ -105,10 +105,23 @@ func threadV2(ctx context.Context, path, session string) (string, error) {
 	return info.ID, nil
 }
 
-// SessionThread — тред T3 сессии: id, заголовок, закрыт ли (архив, удалён).
+// SessionThread — тред T3 сессии: id, заголовок, путь проекта, закрыт ли (архив, удалён).
 type SessionThread struct {
-	ID, Title string
-	Closed    bool
+	ID, Title, Project string
+	Closed             bool
+}
+
+// ProjectOf — путь проекта (workspace_root) открытого треда T3 для сессии.
+// NoThread — сессия не из T3, тред удалён или в архиве.
+func ProjectOf(ctx context.Context, session string) (string, error) {
+	info, err := ThreadInfo(ctx, session)
+	if err != nil {
+		return "", err
+	}
+	if info.Closed {
+		return "", NoThread
+	}
+	return info.Project, nil
 }
 
 // ThreadInfo — тред сессии вместе с закрытыми (ThreadOf их не отдаёт).
@@ -149,16 +162,22 @@ func infoV2(ctx context.Context, path, session string) (SessionThread, error) {
 	if err != nil {
 		return SessionThread{}, fmt.Errorf("база T3: %w", err)
 	}
-	var title, archived, deleted sql.NullString
-	err = db.QueryRowContext(ctx, `SELECT title, archived_at, deleted_at FROM orchestration_v2_projection_threads
-		WHERE thread_id = ?`, thread).Scan(&title, &archived, &deleted)
+	var title, archived, deleted, project sql.NullString
+	err = db.QueryRowContext(ctx, `SELECT t.title, t.archived_at, t.deleted_at, p.workspace_root
+		FROM orchestration_v2_projection_threads t
+		LEFT JOIN projection_projects p ON p.project_id = t.project_id AND p.deleted_at IS NULL
+		WHERE t.thread_id = ?`, thread).Scan(&title, &archived, &deleted, &project)
+	if err != nil && (strings.Contains(err.Error(), "no such table") || strings.Contains(err.Error(), "no such column")) {
+		err = db.QueryRowContext(ctx, `SELECT title, archived_at, deleted_at FROM orchestration_v2_projection_threads
+			WHERE thread_id = ?`, thread).Scan(&title, &archived, &deleted)
+	}
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return SessionThread{}, NoThread
 	case err != nil:
 		return SessionThread{}, fmt.Errorf("база T3: %w", err)
 	}
-	return SessionThread{ID: thread, Title: title.String, Closed: archived.Valid || deleted.Valid}, nil
+	return SessionThread{ID: thread, Title: title.String, Project: project.String, Closed: archived.Valid || deleted.Valid}, nil
 }
 
 // threadDispatchStateV2 — проверка, что тред есть в базе v2 и не в архиве/удалён,

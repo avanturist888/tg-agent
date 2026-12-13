@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,7 +83,7 @@ func isRoot(dir string) bool {
 // ChatRule — запись белого списка.
 type ChatRule struct {
 	Alias    string
-	Peer     any // int64 или string ("me", "@username")
+	Peer     any    // int64 или string ("me", "@username")
 	Username string // публичный @username без @ (если известен из sets)
 	Title    string
 	Read     bool
@@ -92,6 +93,48 @@ type ChatRule struct {
 	// Via — чат открыт правилом на группу (папка, публичные каналы), а не
 	// своим [[chat]]: подпись групп для агента; "" — свой [[chat]]
 	Via string
+	// Projects — ограничение доступа к чату конкретными проектами T3
+	// (workspace_root). Пусто — доступен всем локальным агентам; непусто —
+	// fail-closed: видят только подтверждённые треды перечисленных проектов.
+	Projects []string
+}
+
+// AllowsProject — доступен ли чат локальному агенту с путём проекта project.
+func (r ChatRule) AllowsProject(project string) bool {
+	if len(r.Projects) == 0 {
+		return true
+	}
+	for _, p := range r.Projects {
+		if SameProject(p, project) {
+			return true
+		}
+	}
+	return false
+}
+
+// SameProject — сравнение путей проектов (учитывает слэши и регистр на Windows).
+func SameProject(a, b string) bool {
+	na, nb := normProjectPath(a), normProjectPath(b)
+	if na == "" || nb == "" {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(na, nb)
+	}
+	return na == nb
+}
+
+func normProjectPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	p = strings.ReplaceAll(p, `\`, "/")
+	p = filepath.ToSlash(filepath.Clean(p))
+	if len(p) > 1 {
+		p = strings.TrimRight(p, "/")
+	}
+	return p
 }
 
 // PeerString — peer как строка (id числом, "me" или "@username").
@@ -150,6 +193,9 @@ type Settings struct {
 	EditWindowMin      int // сколько минут после отправки агент может править своё сообщение
 	Chats              map[string]ChatRule
 	ChatOrder          []string // порядок из chats.toml; чаты из групп — в конце
+	// HiddenChats — чаты с ограничением projects, скрытые от текущего локального
+	// агента в RestrictProject (чтобы скрывать их черновики и отклонять tg_request_access).
+	HiddenChats map[string]ChatRule
 	// Sets — правила на группы чатов ([[folder]], [public_channels]);
 	// их чаты уже в Chats (с Via)
 	Sets []ChatSet
@@ -208,6 +254,38 @@ func (s *Settings) DownloadsDir() string    { return filepath.Join(s.DataDir(), 
 func (s *Settings) AuditPath() string       { return filepath.Join(s.DataDir(), "audit.jsonl") }
 func (s *Settings) OutboxFilesDir() string  { return filepath.Join(s.DataDir(), "outbox_files") }
 func (s *Settings) ChatsPath() string       { return ChatsFile() }
+
+// HasProjectScopedChats — есть ли в белом списке чаты с ограничением projects.
+func (s *Settings) HasProjectScopedChats() bool {
+	for _, a := range s.ChatOrder {
+		if len(s.Chats[a].Projects) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// RestrictProject — оставить только чаты, доступные локальному агенту из
+// проекта project (fail-closed: при пустом project чаты с projects вырезаются).
+func (s *Settings) RestrictProject(project string) *Settings {
+	cp := *s
+	cp.Chats = make(map[string]ChatRule, len(s.Chats))
+	cp.ChatOrder = make([]string, 0, len(s.ChatOrder))
+	cp.HiddenChats = nil
+	for _, alias := range s.ChatOrder {
+		r := s.Chats[alias]
+		if !r.AllowsProject(project) {
+			if cp.HiddenChats == nil {
+				cp.HiddenChats = map[string]ChatRule{}
+			}
+			cp.HiddenChats[alias] = r
+			continue
+		}
+		cp.Chats[alias] = r
+		cp.ChatOrder = append(cp.ChatOrder, alias)
+	}
+	return &cp
+}
 
 // Rules — правила в порядке из chats.toml.
 func (s *Settings) Rules() []ChatRule {
@@ -286,14 +364,29 @@ func LoadChats(path string) (map[string]ChatRule, []string, error) {
 		default:
 			peer = fmt.Sprint(v)
 		}
+		var projects []string
+		if rawProj, hasProj := entry["projects"]; hasProj {
+			list, ok := rawProj.([]any)
+			if !ok || len(list) == 0 {
+				return nil, nil, cfgErr("%s: у чата '%s' поле projects должно быть непустым списком путей", path, alias)
+			}
+			for _, item := range list {
+				ps, ok := item.(string)
+				if !ok || strings.TrimSpace(ps) == "" {
+					return nil, nil, cfgErr("%s: у чата '%s' в projects указан пустой или нестроковый путь", path, alias)
+				}
+				projects = append(projects, strings.TrimSpace(ps))
+			}
+		}
 		rules[alias] = ChatRule{
-			Alias: alias,
-			Peer:  peer,
-			Title: fmt.Sprint(valueOr(entry, "title", alias)),
-			Read:  truthy(valueOr(entry, "read", true)),
-			Send:  truthy(valueOr(entry, "send", false)),
-			Auto:  truthy(valueOr(entry, "auto_send", false)),
-			Note:  fmt.Sprint(valueOr(entry, "note", "")),
+			Alias:    alias,
+			Peer:     peer,
+			Title:    fmt.Sprint(valueOr(entry, "title", alias)),
+			Read:     truthy(valueOr(entry, "read", true)),
+			Send:     truthy(valueOr(entry, "send", false)),
+			Auto:     truthy(valueOr(entry, "auto_send", false)),
+			Note:     fmt.Sprint(valueOr(entry, "note", "")),
+			Projects: projects,
 		}
 		order = append(order, alias)
 	}

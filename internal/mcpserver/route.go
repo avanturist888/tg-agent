@@ -92,7 +92,7 @@ func route(next mcp.MethodHandler) mcp.MethodHandler {
 
 		switch {
 		case chatTools[name] && !(name == "tg_unsubscribe" && arg("chat") == ""):
-			acct, err := chatAccount(arg("chat"))
+			acct, err := chatAccount(ctx, arg("chat"))
 			if err != nil {
 				return Failed(err), nil
 			}
@@ -167,12 +167,40 @@ func route(next mcp.MethodHandler) mcp.MethodHandler {
 
 // chatAccount — чей чат: «work/team» — work; alias без аккаунта — свой, если
 // он есть в своём списке, иначе тот единственный аккаунт, у кого он есть.
-func chatAccount(chat string) (string, error) {
+func chatAccount(ctx context.Context, chat string) (string, error) {
 	if acct, _, ok := config.SplitRef(chat); ok {
 		return acct, nil
 	}
 	own := config.AccountName()
+	var callerProj string
+	var projResolved bool
+	visible := func(rules map[string]config.ChatRule, order []string) (map[string]config.ChatRule, []string) {
+		hasScoped := false
+		for _, a := range order {
+			if len(rules[a].Projects) > 0 {
+				hasScoped = true
+				break
+			}
+		}
+		if !hasScoped {
+			return rules, order
+		}
+		if !projResolved {
+			callerProj = core.CallerProject(ctx)
+			projResolved = true
+		}
+		outRules := make(map[string]config.ChatRule, len(rules))
+		outOrder := make([]string, 0, len(order))
+		for _, a := range order {
+			if rules[a].AllowsProject(callerProj) {
+				outRules[a] = rules[a]
+				outOrder = append(outOrder, a)
+			}
+		}
+		return outRules, outOrder
+	}
 	if rules, order, err := config.LoadChats(config.ChatsFile()); err == nil {
+		rules, order = visible(rules, order)
 		if _, ok := config.FindChat(rules, order, chat); ok {
 			return own, nil
 		}
@@ -183,6 +211,7 @@ func chatAccount(chat string) (string, error) {
 		if err != nil {
 			continue
 		}
+		rules, order = visible(rules, order)
 		if _, ok := config.FindChat(rules, order, chat); ok {
 			found = append(found, acct)
 		}

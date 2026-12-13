@@ -991,11 +991,74 @@ func RunNotifier(ctx context.Context, loader func() (*config.Settings, error)) {
 	}
 }
 
+// pruneProjectSubs — скрыть/снять из подписок чаты с ограничением projects,
+// если подписанная сессия не принадлежит разрешённому проекту.
+// Из state.db удаляет только при точном отказе (известный чужой проект или
+// t3.NoThread); при временном сбое базы T3 или пустом проекте скрывает чат
+// только в памяти на этот проход (fail-closed, без потери законной подписки).
+func pruneProjectSubs(ctx context.Context, s *config.Settings, subs map[string]*subscription) {
+	type projLookup struct {
+		proj string
+		err  error
+	}
+	cache := map[string]projLookup{}
+	drop := map[string][]string{}
+	for key, sub := range subs {
+		var toRelease []string
+		for alias := range sub.Chats {
+			rule, ok := s.Chats[alias]
+			if !ok || len(rule.Projects) == 0 {
+				continue
+			}
+			res, cached := cache[key]
+			if !cached {
+				p, err := projectOfSession(ctx, key)
+				res = projLookup{proj: p, err: err}
+				cache[key] = res
+			}
+			if res.err == nil && res.proj != "" && rule.AllowsProject(res.proj) {
+				continue
+			}
+			toRelease = append(toRelease, alias)
+			definite := errors.Is(res.err, t3.NoThread) || (res.err == nil && res.proj != "" && !rule.AllowsProject(res.proj))
+			if definite {
+				drop[key] = append(drop[key], alias)
+			}
+		}
+		for _, alias := range toRelease {
+			release(subs, key, alias)
+		}
+	}
+	if len(drop) == 0 {
+		return
+	}
+	_ = editSubs(s, func(m map[string]*subscription) bool {
+		changed := false
+		for key, aliases := range drop {
+			sub := m[key]
+			if sub == nil {
+				continue
+			}
+			for _, alias := range aliases {
+				if _, ok := sub.Chats[alias]; ok {
+					release(m, key, alias)
+					logEvent(s, "agent_subscription_dropped", "session", key, "chat", alias, "reason", "project_scope")
+					changed = true
+				}
+			}
+		}
+		return changed
+	})
+}
+
 // notifyOnce — разослать то, что накопилось. Возвращает, через сколько
 // повторить для сессий, которых только что будили.
 func notifyOnce(ctx context.Context, s *config.Settings, sent map[string]time.Time) time.Duration {
 	joinThreadSubs(ctx, s, nil)
 	subs := loadSubs(s)
+	if s.HasProjectScopedChats() {
+		pruneProjectSubs(ctx, s, subs)
+	}
 	rs := routeChats(ctx, s, subs) // кому какое сообщение (чаты, куда можно писать)
 	listeners := map[string]int{}  // alias → сколько сессий слушает
 	for _, sub := range subs {

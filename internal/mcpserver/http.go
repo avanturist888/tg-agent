@@ -24,6 +24,7 @@ import (
 
 	"tgagent/internal/audit"
 	"tgagent/internal/config"
+	"tgagent/internal/core"
 )
 
 // HTTPPath — путь MCP-сервера: http://<listen>/mcp.
@@ -41,14 +42,18 @@ func agentOf(ctx context.Context) *config.Agent {
 	return a
 }
 
-// load — настройки для вызова: у агента из контейнера — только его чаты.
+// load — настройки для вызова: у агента из контейнера — только его чаты;
+// у локального агента чаты с ограничением projects видны только его проекту.
 func load(ctx context.Context) (*config.Settings, error) {
 	s, err := config.Load()
 	if err != nil {
 		return nil, err
 	}
 	if a := agentOf(ctx); a != nil {
-		s = s.Restrict(a)
+		return s.Restrict(a), nil
+	}
+	if s.HasProjectScopedChats() {
+		s = s.RestrictProject(core.CallerProject(ctx))
 	}
 	return s, nil
 }

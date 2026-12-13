@@ -116,10 +116,10 @@ func TestRouteToOtherAccount(t *testing.T) {
 		t.Fatalf("передача: %+v", calls)
 	}
 	// alias, который есть у обоих, — свой
-	if acct, err := chatAccount("team"); err != nil || acct != "main" {
+	if acct, err := chatAccount(context.Background(), "team"); err != nil || acct != "main" {
 		t.Fatalf("team: %s %v", acct, err)
 	}
-	if acct, err := chatAccount("-100555"); err != nil || acct != "work" {
+	if acct, err := chatAccount(context.Background(), "-100555"); err != nil || acct != "work" {
 		t.Fatalf("по id: %s %v", acct, err)
 	}
 
