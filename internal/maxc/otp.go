@@ -35,7 +35,12 @@ func mapType(m map[string]any) string {
 
 // FindOTPButton — ищет в attaches кнопку OPEN_APP мини-приложения
 // verificationcodes_bot («Посмотреть код») и возвращает botID + start_param.
+// В сообщении может быть несколько кнопок OPEN_APP этого бота (например,
+// короткая кнопка действия и кнопка «Посмотреть код» с v2-payload): предпочитаем
+// кнопку, чей payload проходит DecodeOTPStartParam.
 func FindOTPButton(attaches []map[string]any) (botID int64, startParam string, ok bool) {
+	var fallbackCID int64
+	var fallbackPayload string
 	for _, a := range attaches {
 		if mapType(a) != "INLINE_KEYBOARD" {
 			continue
@@ -67,9 +72,17 @@ func FindOTPButton(attaches []map[string]any) (botID int64, startParam string, o
 				if cid == 0 {
 					cid = VerificationCodesBotID
 				}
-				return cid, payload, true
+				if _, _, _, valid := DecodeOTPStartParam(payload); valid {
+					return cid, payload, true
+				}
+				if fallbackPayload == "" {
+					fallbackCID, fallbackPayload = cid, payload
+				}
 			}
 		}
+	}
+	if fallbackPayload != "" {
+		return fallbackCID, fallbackPayload, true
 	}
 	return 0, "", false
 }

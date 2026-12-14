@@ -928,11 +928,11 @@ func sanitizeInspectValue(key string, v any) any {
 	if lk != "" && isRedactedInspectKey(lk) {
 		switch x := v.(type) {
 		case string:
-			return fmt.Sprintf("<redacted len=%d>", len(x))
+			return fmt.Sprintf("[redacted len=%d]", len(x))
 		case []byte:
-			return fmt.Sprintf("<redacted bytes=%d>", len(x))
+			return fmt.Sprintf("[redacted bytes=%d]", len(x))
 		default:
-			return "<redacted>"
+			return "[redacted]"
 		}
 	}
 	switch x := v.(type) {
@@ -949,20 +949,20 @@ func sanitizeInspectValue(key string, v any) any {
 		}
 		return s
 	case []byte:
-		return fmt.Sprintf("<bytes len=%d>", len(x))
+		return fmt.Sprintf("[bytes len=%d]", len(x))
 	case string:
 		if isAllowedInspectStringKey(lk) && len([]rune(x)) <= 64 {
 			return x
 		}
-		return fmt.Sprintf("<string len=%d>", len([]rune(x)))
+		return fmt.Sprintf("[string len=%d]", len([]rune(x)))
 	case bool, nil:
 		return x
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		if isAllowedInspectNumKey(lk) {
 			return x
 		}
-		return "<number>"
+		return "[number]"
 	default:
-		return fmt.Sprintf("<%T>", v)
+		return fmt.Sprintf("[%T]", v)
 	}
 }
