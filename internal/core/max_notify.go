@@ -155,6 +155,7 @@ func maxForwardNotify(s *config.Settings, ev maxc.Event) {
 		}
 		if resolved, _ := maxResolveOTP(rctx, s, c, ev.ChatID, m); resolved != "" {
 			text = resolved
+			tags = nil // баннер-заглушка [photo] не нужен, когда код уже раскрыт
 		}
 		rcancel()
 	}

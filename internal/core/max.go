@@ -858,11 +858,18 @@ func maxMediaKind(a maxc.Attach) string {
 	return strings.ToLower(attachType(a))
 }
 
-// MaxInspect — диагностическая структура последних сообщений чата MAX (только
-// метаданные и схема attaches без текста сообщений, payload и URL).
-func MaxInspect(ctx context.Context, chatID int64, limit int) ([]map[string]any, error) {
-	if limit <= 0 || limit > 20 {
+// MaxInspect — диагностическая структура последних сообщений разрешённого чата MAX
+// (только структурные метаданные attaches без текста, payload, URL, байтов и секретов).
+func MaxInspect(ctx context.Context, s *config.Settings, chatID int64, limit int) ([]map[string]any, error) {
+	rule, ok := maxRule(s, chatID)
+	if !ok || !rule.Read {
+		return nil, denied("Чат %d не в белом списке (или без права чтения).", chatID)
+	}
+	if limit <= 0 {
 		limit = 5
+	}
+	if limit > 20 {
+		limit = 20
 	}
 	c, err := maxConn(ctx)
 	if err != nil {
@@ -872,6 +879,7 @@ func MaxInspect(ctx context.Context, chatID int64, limit int) ([]map[string]any,
 	if err != nil {
 		return nil, err
 	}
+	logEvent(s, "max_inspect", "chat", rule.Alias, "chat_id", chatID, "limit", limit)
 	out := make([]map[string]any, 0, len(msgs))
 	for _, m := range msgs {
 		att := make([]any, 0, len(m.Attaches))
@@ -891,8 +899,42 @@ func MaxInspect(ctx context.Context, chatID int64, limit int) ([]map[string]any,
 	return out, nil
 }
 
+func isRedactedInspectKey(lk string) bool {
+	switch lk {
+	case "payload", "baseurl", "url", "previewdata", "thumbnail", "lottieurl", "wave", "phone", "secret", "password":
+		return true
+	}
+	return strings.Contains(lk, "token") || strings.Contains(lk, "url")
+}
+
+func isAllowedInspectStringKey(lk string) bool {
+	switch lk {
+	case "_type", "type", "event", "webapp", "intent", "calltype", "chattype":
+		return true
+	}
+	return false
+}
+
+func isAllowedInspectNumKey(lk string) bool {
+	switch lk {
+	case "id", "contactid", "botid", "width", "height", "duration", "videotype", "size", "count", "index", "row", "col", "photoid", "fileid", "videoid", "audioid", "stickerid":
+		return true
+	}
+	return false
+}
+
 func sanitizeInspectValue(key string, v any) any {
 	lk := strings.ToLower(key)
+	if lk != "" && isRedactedInspectKey(lk) {
+		switch x := v.(type) {
+		case string:
+			return fmt.Sprintf("<redacted len=%d>", len(x))
+		case []byte:
+			return fmt.Sprintf("<redacted bytes=%d>", len(x))
+		default:
+			return "<redacted>"
+		}
+	}
 	switch x := v.(type) {
 	case map[string]any:
 		m := make(map[string]any, len(x))
@@ -906,16 +948,21 @@ func sanitizeInspectValue(key string, v any) any {
 			s[i] = sanitizeInspectValue(key, val)
 		}
 		return s
+	case []byte:
+		return fmt.Sprintf("<bytes len=%d>", len(x))
 	case string:
-		switch {
-		case lk == "payload" || lk == "baseurl" || lk == "url" || lk == "previewdata" || lk == "token" || lk == "thumbnail" || lk == "photoToken" || strings.Contains(lk, "token"):
-			return fmt.Sprintf("<redacted len=%d>", len(x))
-		case len([]rune(x)) > 48:
-			return fmt.Sprintf("<string len=%d>", len([]rune(x)))
-		default:
+		if isAllowedInspectStringKey(lk) && len([]rune(x)) <= 64 {
 			return x
 		}
+		return fmt.Sprintf("<string len=%d>", len([]rune(x)))
+	case bool, nil:
+		return x
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		if isAllowedInspectNumKey(lk) {
+			return x
+		}
+		return "<number>"
 	default:
-		return v
+		return fmt.Sprintf("<%T>", v)
 	}
 }

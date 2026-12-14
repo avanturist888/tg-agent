@@ -25,11 +25,19 @@ const (
 // otpBaseURL — базовый адрес API мини-приложения кодов подтверждения (тесты подменяют).
 var otpBaseURL = "https://b2bapi.max.ru"
 
+func mapType(m map[string]any) string {
+	if t, _ := m["_type"].(string); t != "" {
+		return t
+	}
+	t, _ := m["type"].(string)
+	return t
+}
+
 // FindOTPButton — ищет в attaches кнопку OPEN_APP мини-приложения
 // verificationcodes_bot («Посмотреть код») и возвращает botID + start_param.
 func FindOTPButton(attaches []map[string]any) (botID int64, startParam string, ok bool) {
 	for _, a := range attaches {
-		if t, _ := a["type"].(string); t != "INLINE_KEYBOARD" {
+		if mapType(a) != "INLINE_KEYBOARD" {
 			continue
 		}
 		kb, _ := a["keyboard"].(map[string]any)
@@ -44,7 +52,7 @@ func FindOTPButton(attaches []map[string]any) (botID int64, startParam string, o
 				if btn == nil {
 					continue
 				}
-				if bt, _ := btn["type"].(string); bt != "OPEN_APP" {
+				if mapType(btn) != "OPEN_APP" {
 					continue
 				}
 				webApp, _ := btn["webApp"].(string)

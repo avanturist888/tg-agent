@@ -265,6 +265,23 @@ func TestDialTCPMobileAndResolveOTP(t *testing.T) {
 	} else if strings.Contains(err.Error(), "SECRET_HASH") || strings.Contains(err.Error(), "WebAppData") {
 		t.Fatalf("malformed url error leaked WebAppData: %v", err)
 	}
+	// FindOTPButton должен находить клавиатуру с реальным ключом MAX "_type" (и с "type").
+	for _, typeKey := range []string{"_type", "type"} {
+		att := []map[string]any{{
+			typeKey: "INLINE_KEYBOARD",
+			"keyboard": map[string]any{
+				"buttons": []any{[]any{map[string]any{
+					typeKey:     "OPEN_APP",
+					"webApp":    VerificationCodesWebApp,
+					"contactId": VerificationCodesBotID,
+					"payload":   sp,
+				}}},
+			},
+		}}
+		if bid, gotSP, ok := FindOTPButton(att); !ok || bid != VerificationCodesBotID || gotSP != sp {
+			t.Fatalf("FindOTPButton(%s) = (%d, %q, %v)", typeKey, bid, gotSP, ok)
+		}
+	}
 	select {
 	case err := <-serverErr:
 		t.Fatalf("server error: %v", err)

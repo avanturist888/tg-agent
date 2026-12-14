@@ -239,13 +239,9 @@ func init() {
 		"max_status": {local: true, fn: func(ctx context.Context, _ json.RawMessage) (any, error) {
 			return core.MaxState(ctx)
 		}},
-		"max_inspect": {local: true, fn: func(ctx context.Context, raw json.RawMessage) (any, error) {
-			var a MaxInspectArgs
-			if err := json.Unmarshal(raw, &a); err != nil {
-				return nil, err
-			}
-			return core.MaxInspect(ctx, a.ChatID, a.Limit)
-		}},
+		"max_inspect": {local: true, fn: withSettings(func(ctx context.Context, s *config.Settings, a MaxInspectArgs) (any, error) {
+			return core.MaxInspect(ctx, s, a.ChatID, a.Limit)
+		})},
 		"wa_status": {local: true, fn: func(ctx context.Context, _ json.RawMessage) (any, error) {
 			return core.WAState(ctx)
 		}},

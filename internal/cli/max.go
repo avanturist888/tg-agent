@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,7 +32,8 @@ const maxUsage = `tg max — аккаунт в мессенджере MAX (вх�
                         облачный пароль спросит здесь же, скрытым вводом
   tg max import [файл]  перенести сессию PyMax (по умолчанию data\max\pymax-web.db)
   tg max status         жив ли вход: профиль и число чатов (--chats — список)
-  tg max inspect <id>   структура attaches последних сообщений чата (без текста/секретов)
+  tg max inspect [--limit N] [--] <id>
+                        структура attaches последних сообщений разрешённого чата (без текста/секретов)
 
 Сессия — data\max\session.json: это полный доступ к аккаунту, никому не давать.`
 
@@ -260,27 +262,43 @@ func maxStatus(ctx context.Context, args []string) int {
 func maxInspect(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("max inspect", flag.ContinueOnError)
 	limit := fs.Int("limit", 5, "сколько последних сообщений показать (1..20)")
-	rest, err := parse(fs, args)
+	// Отрицательный chat_id (группы MAX) выглядит как флаг — отделяем через "--".
+	var norm []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			norm = append(norm, args[i:]...)
+			break
+		}
+		if len(args[i]) > 1 && args[i][0] == '-' {
+			if _, err := strconv.ParseInt(args[i], 10, 64); err == nil {
+				norm = append(norm, "--")
+				norm = append(norm, args[i:]...)
+				break
+			}
+		}
+		norm = append(norm, args[i])
+	}
+	rest, err := parse(fs, norm)
 	if err != nil {
 		return 2
 	}
 	if len(rest) != 1 {
-		fmt.Fprintln(os.Stderr, "Нужен числовой id чата MAX: tg --profile max max inspect <chat_id> [--limit 5]")
+		fmt.Fprintln(os.Stderr, "Нужен числовой id чата MAX: tg --profile max max inspect [--limit 5] [--] <chat_id>")
 		return 2
 	}
 	chatID, err := strconv.ParseInt(strings.TrimSpace(rest[0]), 10, 64)
 	if err != nil {
 		return fail(fmt.Errorf("некорректный chat_id %q: %w", rest[0], err))
 	}
-	var rows []map[string]any
-	if err := service.Do(ctx, "max_inspect", service.MaxInspectArgs{ChatID: chatID, Limit: *limit}, &rows); err != nil {
+	var raw json.RawMessage
+	if err := service.Do(ctx, "max_inspect", service.MaxInspectArgs{ChatID: chatID, Limit: *limit}, &raw); err != nil {
 		return fail(err)
 	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(rows); err != nil {
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, raw, "", "  "); err != nil {
 		return fail(err)
 	}
+	buf.WriteByte('\n')
+	_, _ = os.Stdout.Write(buf.Bytes())
 	return 0
 }

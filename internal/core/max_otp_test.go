@@ -200,24 +200,54 @@ func TestMaxForwardNotifyLogsOTPFailedWhenClientNil(t *testing.T) {
 }
 
 func TestSanitizeInspectValue(t *testing.T) {
-	in := map[string]any{
-		"type":       "PHOTO",
-		"baseUrl":    "https://cdn.example/secret-photo.jpg",
-		"photoToken": "tok-12345",
-		"payload":    "v2secretPayload",
-		"width":      800,
+	in := []any{
+		map[string]any{
+			"_type":       "PHOTO",
+			"baseUrl":     "https://cdn.example/secret-photo.jpg",
+			"photoToken":  "tok-12345",
+			"previewData": []byte("PREVIEW-IMAGE-BYTES"),
+			"width":       800,
+		},
+		map[string]any{
+			"_type": "INLINE_KEYBOARD",
+			"keyboard": map[string]any{
+				"buttons": []any{[]any{map[string]any{
+					"type":      "OPEN_APP",
+					"text":      "Посмотреть код",
+					"webApp":    "verificationcodes_bot",
+					"contactId": int64(5267903),
+					"payload":   map[string]any{"code": "4821"},
+				}}},
+			},
+		},
+		map[string]any{
+			"_type":       "SHARE",
+			"title":       "Код входа 123456",
+			"description": "Никому не говорите",
+		},
+		map[string]any{
+			"_type":    "CONTACT",
+			"name":     "Иван",
+			"phone":    int64(79991234567),
+			"photoUrl": "https://a.b/c",
+		},
 	}
 	raw, err := json.Marshal(sanitizeInspectValue("", in))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(raw)
-	for _, secret := range []string{"secret-photo.jpg", "tok-12345", "v2secretPayload"} {
+	for _, secret := range []string{
+		"secret-photo.jpg", "tok-12345", "PREVIEW-IMAGE-BYTES", "UFJFVklFVy",
+		"Посмотреть код", "4821", "123456", "Никому не говорите", "Иван", "79991234567", "https://a.b/c",
+	} {
 		if strings.Contains(s, secret) {
 			t.Fatalf("утечка %q в sanitizeInspectValue: %s", secret, s)
 		}
 	}
-	if !strings.Contains(s, `"type":"PHOTO"`) || !strings.Contains(s, `"width":800`) {
-		t.Fatalf("потеряны безопасные метаданные: %s", s)
+	for _, want := range []string{`"_type":"PHOTO"`, `"width":800`, `"_type":"INLINE_KEYBOARD"`, `"type":"OPEN_APP"`, `"webApp":"verificationcodes_bot"`, `"contactId":5267903`} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("потеряны структурные метаданные %s: %s", want, s)
+		}
 	}
 }
