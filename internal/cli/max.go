@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +31,7 @@ const maxUsage = `tg max — аккаунт в мессенджере MAX (вх�
                         облачный пароль спросит здесь же, скрытым вводом
   tg max import [файл]  перенести сессию PyMax (по умолчанию data\max\pymax-web.db)
   tg max status         жив ли вход: профиль и число чатов (--chats — список)
+  tg max inspect <id>   структура attaches последних сообщений чата (без текста/секретов)
 
 Сессия — data\max\session.json: это полный доступ к аккаунту, никому не давать.`
 
@@ -44,6 +47,8 @@ func cmdMax(ctx context.Context, args []string) int {
 		return maxImport(ctx, args)
 	case "status", "":
 		return maxStatus(ctx, args)
+	case "inspect":
+		return maxInspect(ctx, args)
 	case "-h", "--help", "help":
 		fmt.Println(maxUsage)
 		return 0
@@ -248,6 +253,34 @@ func maxStatus(ctx context.Context, args []string) int {
 		for _, ch := range chats {
 			fmt.Printf("  %-20d %-8s %s\n", ch.ID, ch.Type, ch.Title)
 		}
+	}
+	return 0
+}
+
+func maxInspect(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("max inspect", flag.ContinueOnError)
+	limit := fs.Int("limit", 5, "сколько последних сообщений показать (1..20)")
+	rest, err := parse(fs, args)
+	if err != nil {
+		return 2
+	}
+	if len(rest) != 1 {
+		fmt.Fprintln(os.Stderr, "Нужен числовой id чата MAX: tg --profile max max inspect <chat_id> [--limit 5]")
+		return 2
+	}
+	chatID, err := strconv.ParseInt(strings.TrimSpace(rest[0]), 10, 64)
+	if err != nil {
+		return fail(fmt.Errorf("некорректный chat_id %q: %w", rest[0], err))
+	}
+	var rows []map[string]any
+	if err := service.Do(ctx, "max_inspect", service.MaxInspectArgs{ChatID: chatID, Limit: *limit}, &rows); err != nil {
+		return fail(err)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(rows); err != nil {
+		return fail(err)
 	}
 	return 0
 }

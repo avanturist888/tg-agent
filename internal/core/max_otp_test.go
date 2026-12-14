@@ -198,3 +198,26 @@ func TestMaxForwardNotifyLogsOTPFailedWhenClientNil(t *testing.T) {
 		t.Fatalf("утечка секрета в аудит:\n%s", auditText)
 	}
 }
+
+func TestSanitizeInspectValue(t *testing.T) {
+	in := map[string]any{
+		"type":       "PHOTO",
+		"baseUrl":    "https://cdn.example/secret-photo.jpg",
+		"photoToken": "tok-12345",
+		"payload":    "v2secretPayload",
+		"width":      800,
+	}
+	raw, err := json.Marshal(sanitizeInspectValue("", in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	for _, secret := range []string{"secret-photo.jpg", "tok-12345", "v2secretPayload"} {
+		if strings.Contains(s, secret) {
+			t.Fatalf("утечка %q в sanitizeInspectValue: %s", secret, s)
+		}
+	}
+	if !strings.Contains(s, `"type":"PHOTO"`) || !strings.Contains(s, `"width":800`) {
+		t.Fatalf("потеряны безопасные метаданные: %s", s)
+	}
+}

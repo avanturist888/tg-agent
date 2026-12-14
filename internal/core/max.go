@@ -857,3 +857,65 @@ func maxMediaKind(a maxc.Attach) string {
 	}
 	return strings.ToLower(attachType(a))
 }
+
+// MaxInspect — диагностическая структура последних сообщений чата MAX (только
+// метаданные и схема attaches без текста сообщений, payload и URL).
+func MaxInspect(ctx context.Context, chatID int64, limit int) ([]map[string]any, error) {
+	if limit <= 0 || limit > 20 {
+		limit = 5
+	}
+	c, err := maxConn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	msgs, err := c.History(ctx, chatID, 0, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(msgs))
+	for _, m := range msgs {
+		att := make([]any, 0, len(m.Attaches))
+		for _, a := range m.Attaches {
+			att = append(att, sanitizeInspectValue("", a))
+		}
+		out = append(out, map[string]any{
+			"id":       m.ID,
+			"time":     time.UnixMilli(m.Time).UTC().Format(time.RFC3339),
+			"sender":   m.Sender,
+			"type":     m.Type,
+			"status":   m.Status,
+			"text_len": len([]rune(m.Text)),
+			"attaches": att,
+		})
+	}
+	return out, nil
+}
+
+func sanitizeInspectValue(key string, v any) any {
+	lk := strings.ToLower(key)
+	switch x := v.(type) {
+	case map[string]any:
+		m := make(map[string]any, len(x))
+		for k, val := range x {
+			m[k] = sanitizeInspectValue(k, val)
+		}
+		return m
+	case []any:
+		s := make([]any, len(x))
+		for i, val := range x {
+			s[i] = sanitizeInspectValue(key, val)
+		}
+		return s
+	case string:
+		switch {
+		case lk == "payload" || lk == "baseurl" || lk == "url" || lk == "previewdata" || lk == "token" || lk == "thumbnail" || lk == "photoToken" || strings.Contains(lk, "token"):
+			return fmt.Sprintf("<redacted len=%d>", len(x))
+		case len([]rune(x)) > 48:
+			return fmt.Sprintf("<string len=%d>", len([]rune(x)))
+		default:
+			return x
+		}
+	default:
+		return v
+	}
+}

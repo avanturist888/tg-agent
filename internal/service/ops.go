@@ -56,6 +56,11 @@ type BotToken struct {
 	MessageID int    `json:"message_id"`
 }
 
+type MaxInspectArgs struct {
+	ChatID int64 `json:"chat_id"`
+	Limit  int   `json:"limit"`
+}
+
 type LimitArgs struct {
 	Limit int `json:"limit"`
 }
@@ -233,6 +238,13 @@ func init() {
 		"upstream_incident": {local: true, fn: withSettings(core.ReportIncident)},
 		"max_status": {local: true, fn: func(ctx context.Context, _ json.RawMessage) (any, error) {
 			return core.MaxState(ctx)
+		}},
+		"max_inspect": {local: true, fn: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var a MaxInspectArgs
+			if err := json.Unmarshal(raw, &a); err != nil {
+				return nil, err
+			}
+			return core.MaxInspect(ctx, a.ChatID, a.Limit)
 		}},
 		"wa_status": {local: true, fn: func(ctx context.Context, _ json.RawMessage) (any, error) {
 			return core.WAState(ctx)
