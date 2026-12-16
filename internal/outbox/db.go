@@ -159,12 +159,37 @@ func (o *Outbox) FreshID() (string, error) {
 // вложения другого черновика.
 func (o *Outbox) Create(opts CreateOpts) (*Draft, error) {
 	now := time.Now()
-	id, generated := opts.ID, opts.ID == ""
-	if generated {
-		id = NewID()
+	d := newDraft(opts, now)
+	if opts.SendAt != nil {
+		at := audit.FormatTime(*opts.SendAt)
+		d.Status = Scheduled
+		d.SendAt = &at
+		d.AddHistory("event", "scheduled", "by", "auto_send", "at", audit.FormatTime(now), "send_at", at)
 	}
-	d := &Draft{
-		ID:         id,
+	if err := o.insert(d, now); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// AddSent — запись об уже ушедшем сообщении, минуя очередь: черновика,
+// который можно одобрить, отменить или дослать, у него не было.
+func (o *Outbox) AddSent(opts CreateOpts, messageID int64, meta SentMeta) (*Draft, error) {
+	now := time.Now()
+	d := newDraft(opts, now)
+	at := audit.FormatTime(now)
+	d.Status, d.SentAt, d.MessageID, d.PeerID = Sent, &at, &messageID, meta.PeerID
+	d.FileMessageIDs = dedupPositiveIDs(meta.FileMessageIDs)
+	d.AddHistory("event", "sent", "at", at, "message_id", messageID)
+	if err := o.insert(d, now); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func newDraft(opts CreateOpts, now time.Time) *Draft {
+	return &Draft{
+		ID:         opts.ID,
 		Chat:       opts.Chat,
 		Text:       opts.Text,
 		ReplyTo:    opts.ReplyTo,
@@ -189,18 +214,20 @@ func (o *Outbox) Create(opts CreateOpts) (*Draft, error) {
 		Sticker:    opts.Sticker,
 		Leave:      opts.Leave,
 	}
-	if opts.SendAt != nil {
-		at := audit.FormatTime(*opts.SendAt)
-		d.Status = Scheduled
-		d.SendAt = &at
-		d.AddHistory("event", "scheduled", "by", "auto_send", "at", audit.FormatTime(now), "send_at", at)
+}
+
+// insert — новая строка очереди; у d без id он выбирается сам.
+func (o *Outbox) insert(d *Draft, now time.Time) error {
+	generated := d.ID == ""
+	if generated {
+		d.ID = NewID()
 	}
 	db, err := o.db()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ctx := context.Background()
-	err = db.Write(ctx, func(tx *sql.Tx) error {
+	return db.Write(ctx, func(tx *sql.Tx) error {
 		if err := expire(ctx, tx, now); err != nil {
 			return err
 		}
@@ -238,10 +265,6 @@ func (o *Outbox) Create(opts CreateOpts) (*Draft, error) {
 			AND id NOT IN (SELECT value FROM json_each(?))`, Sent, Cancelled, Expired, keep, unsaved)
 		return err
 	})
-	if err != nil {
-		return nil, err
-	}
-	return d, nil
 }
 
 // List — черновики в порядке создания (status == "" — все).

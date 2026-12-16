@@ -229,6 +229,9 @@ func cmdAgents(ctx context.Context, args []string) int {
 		}
 		row := omap.New().Set("name", a.Name).Set("token_env", a.TokenEnv).Set("token", token).
 			Set("chats", chats).Set("env", a.Env)
+		if a.Role != "" {
+			row.Set("role", a.Role)
+		}
 		if len(unknown) > 0 {
 			row.Set("chats_not_in_whitelist", unknown)
 		}

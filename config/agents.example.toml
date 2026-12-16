@@ -19,3 +19,10 @@ name = "bala"                          # имя в аудите и на карт
 token_env = "TG_AGENT_BALA_TOKEN"      # переменная в .env с его токеном (tg agents --new-token)
 chats = ["saved"]                      # alias'ы из config/chats.toml: всё остальное ему не существует
 env = "bala"                           # окружение из config/t3.toml: там его tg_subscribe заводит тред
+
+# Агент разбора входящих от незнакомых ([incoming_triage] в chats.toml). Видит
+# только диалоги в разборе и четыре инструмента; chats ему задавать нельзя.
+# [[agent]]
+# name = "cerberus"
+# token_env = "TG_AGENT_CERBERUS_TOKEN"
+# role = "triage"

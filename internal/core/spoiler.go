@@ -23,7 +23,6 @@ import (
 
 	"github.com/gotd/td/tg"
 
-	"tgagent/internal/bot"
 	"tgagent/internal/config"
 	"tgagent/internal/omap"
 	"tgagent/internal/outbox"
@@ -344,21 +343,32 @@ func spoilerCardHTML(r *accessRequest, status string) string {
 	return card
 }
 
-func postSpoilerCard(ctx context.Context, s *config.Settings, r *accessRequest) (int64, error) {
+// htmlCard — карточка запроса в HTML; false — карточка в Markdown.
+func htmlCard(r *accessRequest, status string) (string, bool) {
+	switch r.Scope {
+	case scopeSpoiler:
+		return spoilerCardHTML(r, status), true
+	case scopeTriage:
+		return triageCardHTML(r, status), true
+	}
+	return "", false
+}
+
+func postHTMLCard(ctx context.Context, s *config.Settings, r *accessRequest, card string) (int64, error) {
 	var msg struct {
 		MessageID int64 `json:"message_id"`
 	}
-	err := bot.Call(ctx, s, "sendMessage", map[string]any{
-		"chat_id": s.ApprovalChatID, "text": spoilerCardHTML(r, ""), "parse_mode": "HTML",
-		"disable_web_page_preview": true, "reply_markup": spoilerKeyboard(s, r),
+	err := botCall(ctx, s, "sendMessage", map[string]any{
+		"chat_id": s.ApprovalChatID, "text": card, "parse_mode": "HTML",
+		"disable_web_page_preview": true, "reply_markup": accessKeyboard(s, r),
 	}, &msg)
 	return msg.MessageID, err
 }
 
-// editSpoilerCard — итог в карточку; кнопки снимаются (reply_markup нет).
-func editSpoilerCard(ctx context.Context, s *config.Settings, r *accessRequest, status string) error {
-	return bot.Call(ctx, s, "editMessageText", map[string]any{
-		"chat_id": s.ApprovalChatID, "message_id": r.CardID, "text": spoilerCardHTML(r, status),
+// editHTMLCard — итог в карточку; кнопки снимаются (reply_markup нет).
+func editHTMLCard(ctx context.Context, s *config.Settings, r *accessRequest, card string) error {
+	return botCall(ctx, s, "editMessageText", map[string]any{
+		"chat_id": s.ApprovalChatID, "message_id": r.CardID, "text": card,
 		"parse_mode": "HTML", "disable_web_page_preview": true,
 	}, nil)
 }

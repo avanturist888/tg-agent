@@ -23,6 +23,17 @@ type File struct {
 	Photo bool
 }
 
+// TextOnly — сообщение для цитаты одним текстом: без исходника, а с ним — без
+// вложения (ключей файла, превью).
+func (m *Message) TextOnly() *Message {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	cp.Raw = nil
+	return &cp
+}
+
 // quote — цитата сообщения для ответа.
 func (c *Client) quote(reply *Message) *waE2E.ContextInfo {
 	if reply == nil {
@@ -81,6 +92,12 @@ func parseJID(s string) (types.JID, error) {
 
 // SendText — текст в чат (ответом на reply, если он есть).
 func (c *Client) SendText(ctx context.Context, chat Chat, text string, reply *Message) (*Message, error) {
+	return c.SendTextChecked(ctx, chat, text, reply, nil)
+}
+
+// SendTextChecked — как SendText, но вызывает check (если задан) уже после
+// ожидания соединения и подготовки сообщения, прямо перед wa.SendMessage.
+func (c *Client) SendTextChecked(ctx context.Context, chat Chat, text string, reply *Message, check func() error) (*Message, error) {
 	wa, err := c.WA(ctx)
 	if err != nil {
 		return nil, err
@@ -92,6 +109,11 @@ func (c *Client) SendText(ctx context.Context, chat Chat, text string, reply *Me
 	msg := &waE2E.Message{Conversation: proto.String(text)}
 	if ci := c.quote(reply); ci != nil {
 		msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text), ContextInfo: ci}}
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
 	}
 	resp, err := wa.SendMessage(ctx, jid, msg)
 	if err != nil {

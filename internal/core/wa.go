@@ -633,6 +633,12 @@ func (waNet) deliver(ctx context.Context, s *config.Settings, rule config.ChatRu
 			reply = r
 		}
 	}
+	if rule.Via == triageVia {
+		reply = reply.TextOnly()
+	}
+	if err := beforeSend(ctx); err != nil {
+		return nil, err
+	}
 	// один файл с подписью — одним сообщением; иначе текст, потом файлы
 	caption := len(d.Files) == 1 && text != ""
 	var ids []int64
@@ -653,7 +659,11 @@ func (waNet) deliver(ctx context.Context, s *config.Settings, rule config.ChatRu
 		return err
 	}
 	if text != "" && !caption {
-		m, err := c.SendText(wctx, ch, text, reply)
+		var check func() error
+		if rule.Via == triageVia {
+			check = func() error { return beforeSend(ctx) }
+		}
+		m, err := c.SendTextChecked(wctx, ch, text, reply, check)
 		if err != nil {
 			return nil, partial(err)
 		}
@@ -679,7 +689,9 @@ func (waNet) deliver(ctx context.Context, s *config.Settings, rule config.ChatRu
 	for i, id := range ids {
 		feed[i] = int(id)
 	}
-	_, _ = appendNewer(s, rule.Alias, feed)
+	if rule.Via != triageVia { // лента с именем диалога в разборе может быть чужой
+		_, _ = appendNewer(s, rule.Alias, feed)
+	}
 	out := omap.New().Set("message_id", ids[0]).Set("format", d.Fmt)
 	if len(ids) > 1 {
 		out.Set("file_message_ids", ids[1:])

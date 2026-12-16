@@ -194,7 +194,8 @@ type Settings struct {
 	Chats              map[string]ChatRule
 	ChatOrder          []string // порядок из chats.toml; чаты из групп — в конце
 	// HiddenChats — чаты с ограничением projects, скрытые от текущего локального
-	// агента в RestrictProject (чтобы скрывать их черновики и отклонять tg_request_access).
+	// агента в RestrictProject (чтобы скрывать их черновики и отклонять tg_request_access);
+	// у агента разбора входящих — весь белый список (Restrict).
 	HiddenChats map[string]ChatRule
 	// Sets — правила на группы чатов ([[folder]], [public_channels]);
 	// их чаты уже в Chats (с Via)

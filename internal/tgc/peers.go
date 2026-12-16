@@ -290,6 +290,40 @@ func (c *Conn) Self(ctx context.Context) (*tg.User, error) {
 	return nil, errors.New("Telegram не вернул текущего пользователя")
 }
 
+// Usernames — все действующие @username человека: с сервера, не из кэша.
+func (c *Conn) Usernames(ctx context.Context, id int64) ([]string, error) {
+	t, err := c.resolveID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	in, ok := t.Input.(*tg.InputPeerUser)
+	if !ok {
+		return nil, fmt.Errorf("%d — не человек", id)
+	}
+	users, err := c.API.UsersGetUsers(ctx, []tg.InputUserClass{&tg.InputUser{UserID: in.UserID, AccessHash: in.AccessHash}})
+	if err != nil {
+		return nil, err
+	}
+	c.Peers.Remember(users, nil)
+	for _, u := range users {
+		user, ok := u.(*tg.User)
+		if !ok || user.ID != id {
+			continue
+		}
+		var names []string
+		if user.Username != "" {
+			names = append(names, user.Username)
+		}
+		for _, n := range user.Usernames { // несколько имён — Username пуст
+			if n.Active {
+				names = append(names, n.Username)
+			}
+		}
+		return names, nil
+	}
+	return nil, fmt.Errorf("Telegram не вернул сведений о человеке %d", id)
+}
+
 // Resolve — чат из белого списка → InputPeer.
 func (c *Conn) Resolve(ctx context.Context, rule config.ChatRule) (Target, error) {
 	switch p := rule.Peer.(type) {

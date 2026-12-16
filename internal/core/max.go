@@ -413,7 +413,11 @@ func maxReadChat(ctx context.Context, s *config.Settings, rule config.ChatRule, 
 	}
 	out := make([]*omap.Map, len(kept))
 	for i, m := range kept {
-		out[i] = maxMessageItem(ctx, s, c, chatID, m)
+		if o.Untrusted {
+			out[i] = maxSerialize(ctx, c, m)
+		} else {
+			out[i] = maxMessageItem(ctx, s, c, chatID, m)
+		}
 	}
 	if o.Transcribe {
 		maxAttachTranscripts(ctx, s, rule, c, chatID, kept, out)
@@ -717,6 +721,9 @@ func maxDeliver(ctx context.Context, s *config.Settings, rule config.ChatRule, d
 	}
 	if text == "" && len(batches[0]) == 0 && len(batches) > 1 {
 		batches = batches[1:] // без текста и фото — первым уходит первый файл
+	}
+	if err := beforeSend(ctx); err != nil {
+		return nil, err
 	}
 	var ids []int64
 	for i, b := range batches {

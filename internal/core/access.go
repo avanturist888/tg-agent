@@ -187,8 +187,9 @@ func FolderChats(ctx context.Context, s *config.Settings, folder string) (*omap.
 type accessRequest struct {
 	ID string `json:"id"`
 	// Scope — о чём просят: "" — один чат, иначе scopeFolder, scopePublic,
-	// scopeManage, scopeLeave (покинуть чужую папку-ссылку) или
-	// scopeSpoiler (открыть спойлеры сообщений чата Peer — Spoilers)
+	// scopeManage, scopeLeave (покинуть чужую папку-ссылку),
+	// scopeSpoiler (открыть спойлеры сообщений чата Peer — Spoilers) или
+	// scopeTriage (разбор входящих: незнакомец Peer похож на клиента)
 	Scope  string   `json:"scope,omitempty"`
 	Folder string   `json:"folder,omitempty"` // id папки (scopeFolder)
 	Count  int      `json:"count,omitempty"`  // сколько чатов в группе на момент запроса
@@ -199,6 +200,10 @@ type accessRequest struct {
 	// Spoilers — сообщения со спойлерами (scopeSpoiler) и их отпечатки на
 	// момент запроса: согласие владельца — ровно на них
 	Spoilers []spoilerItem `json:"spoilers,omitempty"`
+	// Summary, Client — что агент разбора записал со слов незнакомца
+	// (scopeTriage): только для карточки, в белый список не попадает
+	Summary string `json:"summary,omitempty"`
+	Client  string `json:"client,omitempty"`
 	// Outcome — почему запрос закрыт без выполнения (accessStale)
 	Outcome  string      `json:"outcome,omitempty"`
 	Peer     int64       `json:"peer"`
@@ -418,6 +423,9 @@ func accessKeyboard(s *config.Settings, r *accessRequest) map[string]any {
 	if r.Scope == scopeSpoiler {
 		return spoilerKeyboard(s, r)
 	}
+	if r.Scope == scopeTriage {
+		return triageKeyboard(s, r)
+	}
 	p := s.CallbackPrefix() + "a:" + r.ID + ":"
 	var rows [][]map[string]string
 	if r.Scope == scopePublic || r.Scope == scopeManage || r.Scope == scopeLeave {
@@ -583,8 +591,8 @@ func publishOrphanAccess(ctx context.Context, s *config.Settings) {
 var sendAccessCard = postAccessCard // тесты подменяют
 
 func postAccessCard(ctx context.Context, s *config.Settings, r *accessRequest, existing *config.ChatRule) (int64, error) {
-	if r.Scope == scopeSpoiler {
-		return postSpoilerCard(ctx, s, r)
+	if card, ok := htmlCard(r, ""); ok {
+		return postHTMLCard(ctx, s, r, card)
 	}
 	var msg struct {
 		MessageID int64 `json:"message_id"`
@@ -614,8 +622,8 @@ var finishAccessCard = func(ctx context.Context, s *config.Settings, r *accessRe
 		return true
 	}
 	var err error
-	if r.Scope == scopeSpoiler {
-		err = editSpoilerCard(ctx, s, r, status)
+	if card, ok := htmlCard(r, status); ok {
+		err = editHTMLCard(ctx, s, r, card)
 	} else {
 		err = bot.Call(ctx, s, "editMessageText", map[string]any{
 			"chat_id": s.ApprovalChatID, "message_id": r.CardID,
@@ -662,6 +670,10 @@ func handleAccessCallback(ctx context.Context, s *config.Settings, q *bot.Callba
 	case r.Scope == scopeSpoiler:
 		// согласие (spoiler_grants) запишет saveAccessDecision вместе с решением
 		status, reply = decideSpoiler(r, verdict)
+	case r.Scope == scopeTriage:
+		if status, reply, err = decideTriage(ctx, s, r, verdict); err != nil {
+			return grantFailed(ctx, s, q, id, err)
+		}
 	case verdict == "rwa" || verdict == "rw" || verdict == "r":
 		read, send, auto := true, verdict != "r", verdict == "rwa"
 		if !r.Read && send {
@@ -916,7 +928,7 @@ func WaitAccess(ctx context.Context, s *config.Settings, id string, timeoutSec i
 	if err := onlyLocal(s); err != nil {
 		return nil, err
 	}
-	if loadAccess(s)[id] == nil {
+	if r := loadAccess(s)[id]; r == nil || r.Scope == scopeTriage {
 		return nil, &NotFound{Msg: "Запроса " + id + " нет."}
 	}
 	limit := s.ApprovalTimeoutSec

@@ -287,6 +287,9 @@ type ReadOpts struct {
 	Topic int
 	// Since — только сообщения не раньше этого времени (ноль — без границы)
 	Since time.Time
+	// Untrusted — читает агент разбора незнакомых: чтение ничего не запускает
+	// (кнопки с кодом в MAX не раскрываются)
+	Untrusted bool
 }
 
 // ReadChat — tg_read_chat / tg_search_chat.
@@ -299,6 +302,12 @@ func ReadChat(ctx context.Context, s *config.Settings, chat string, o ReadOpts) 
 	if err != nil {
 		return nil, err
 	}
+	return readRule(ctx, s, rule, isPublic, o)
+}
+
+// readRule — ReadChat для чата, доступ к которому уже проверен.
+func readRule(ctx context.Context, s *config.Settings, rule config.ChatRule, isPublic bool, o ReadOpts) (*omap.Map, error) {
+	var err error
 	if !o.Since.IsZero() && o.Limit <= 0 {
 		o.Limit = s.MaxLimit // «за сутки» — сколько можно за раз, а не 50
 	}
@@ -1350,7 +1359,18 @@ func deliverClaimed(ctx context.Context, s *config.Settings, draftID, by string)
 	if d.DeleteOf != 0 && !s.IsTelegram() {
 		return nil, &Bad{Msg: fmt.Sprintf("Удаление сообщений пока доступно только в Telegram (%s не поддерживается).", NetName(s.Network))}
 	}
+	result, err := deliverNet(ctx, s, rule, d)
+	if err != nil {
+		return nil, err
+	}
+	return finishDelivery(s, rule, d, draftID, by, result)
+}
+
+// deliverNet — отправить черновик в сеть профиля; ошибка — с пометкой, могло
+// ли сообщение дойти (classifySend).
+func deliverNet(ctx context.Context, s *config.Settings, rule config.ChatRule, d *outbox.Draft) (*omap.Map, error) {
 	result := omap.New()
+	var err error
 	if n := netOf(s); n != nil {
 		result, err = n.deliver(ctx, s, rule, d)
 	} else {
@@ -1359,7 +1379,7 @@ func deliverClaimed(ctx context.Context, s *config.Settings, draftID, by string)
 	if err != nil {
 		return nil, classifySend(err)
 	}
-	return finishDelivery(s, rule, d, draftID, by, result)
+	return result, nil
 }
 
 // deliverTelegram — отправка черновика в Telegram; ответ — в result.
@@ -1372,6 +1392,9 @@ func deliverTelegram(ctx context.Context, s *config.Settings, rule config.ChatRu
 			return notSent(err)
 		}
 		t.Topic = d.Topic
+		if err := beforeSend(ctx); err != nil {
+			return err
+		}
 		started = true
 		if d.Bot != nil { // действие в BotFather: диалог ведёт служба, токен — в хранилище
 			r, err := runBotOp(ctx, s, c, t, d)

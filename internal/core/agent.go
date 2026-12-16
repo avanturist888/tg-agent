@@ -8,6 +8,7 @@ package core
 
 import (
 	"context"
+	"strings"
 
 	"tgagent/internal/audit"
 	"tgagent/internal/config"
@@ -42,6 +43,12 @@ func logEvent(s *config.Settings, action string, kv ...any) {
 
 // visibleDraft — черновик чужого чата агенту из контейнера или чужому проекту не виден вовсе.
 func visibleDraft(s *config.Settings, d *outbox.Draft) error {
+	// ответы агента разбора незнакомым — не дело остальных агентов: текст
+	// написан под влиянием чужих сообщений. Решает автор, а не имя чата:
+	// «triage-<id>» может оказаться и alias белого списка
+	if strings.HasPrefix(d.Origin, triageOrigin) {
+		return &outbox.NotFound{ID: d.ID}
+	}
 	if s.Agent != nil {
 		if _, ok := s.Chats[d.Chat]; ok {
 			return nil
@@ -56,6 +63,9 @@ func visibleDraft(s *config.Settings, d *outbox.Draft) error {
 
 // draftOrigin — кто создал черновик: на карточке видно имя агента из контейнера.
 func draftOrigin(s *config.Settings) string {
+	if s.Agent.IsTriage() {
+		return triageOrigin + s.AgentName()
+	}
 	if name := s.AgentName(); name != "" {
 		return "agent:" + name
 	}

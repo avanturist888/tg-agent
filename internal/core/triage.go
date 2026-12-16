@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -109,12 +110,16 @@ type triageQueue struct {
 	// pendingOwner — наши сообщения, которые ещё не записаны в базу: чат → id.
 	// Пока они здесь, диалог нельзя отдать агенту (TriagePromoteDue)
 	pendingOwner map[int64][]int64
+	// sending — чаты, с которыми сейчас работает агент разбора. Эхо его
+	// сообщения приходит раньше, чем id записан в outbox, и сошло бы за ответ
+	// владельца: наши исходящие оттуда ждут здесь до endAgent
+	sending map[int64][]func()
 }
 
 var triageWork = newTriageQueue()
 
 func newTriageQueue() *triageQueue {
-	q := &triageQueue{probes: map[int64]int{}, pendingOwner: map[int64][]int64{}}
+	q := &triageQueue{probes: map[int64]int{}, pendingOwner: map[int64][]int64{}, sending: map[int64][]func(){}}
 	q.idle.L = &q.mu
 	return q
 }
@@ -128,12 +133,17 @@ func (q *triageQueue) push(must bool, fn func()) bool {
 	if !must && len(q.events) >= triageMaxEvents {
 		return false
 	}
-	q.events = append(q.events, fn)
-	if !q.busy {
+	q.add(fn)
+	return true
+}
+
+// add — push под уже взятым q.mu.
+func (q *triageQueue) add(fns ...func()) {
+	q.events = append(q.events, fns...)
+	if !q.busy && len(q.events) > 0 {
 		q.busy = true
 		go q.drain()
 	}
-	return true
 }
 
 func (q *triageQueue) drain() {
@@ -173,6 +183,44 @@ func (q *triageQueue) endOwner(peerID, msgID int64) {
 	} else {
 		q.pendingOwner[peerID] = ids
 	}
+}
+
+// startAgent — агент разбора начал действие с личкой (peers — все её номера);
+// false — предыдущее ещё идёт.
+func (q *triageQueue) startAgent(peers []int64) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if slices.ContainsFunc(peers, func(id int64) bool { _, busy := q.sending[id]; return busy }) {
+		return false
+	}
+	for _, id := range peers {
+		q.sending[id] = nil
+	}
+	return true
+}
+
+// endAgent — действие закончено, отправленное записано: придержанные
+// исходящие — в очередь.
+func (q *triageQueue) endAgent(peers []int64) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, id := range peers {
+		q.add(q.sending[id]...)
+		delete(q.sending, id)
+	}
+	q.idle.Broadcast()
+}
+
+// pushOwner — наше исходящее в очередь; агент сейчас пишет в этот чат —
+// придержать до endAgent.
+func (q *triageQueue) pushOwner(peerID int64, fn func()) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if held, busy := q.sending[peerID]; busy {
+		q.sending[peerID] = append(held, fn)
+		return
+	}
+	q.add(fn)
 }
 
 // ownerPending — в очереди ждёт записи ответ владельца в один из чатов peers
@@ -219,7 +267,7 @@ func (q *triageQueue) endProbe(peerID int64, done int) (last int, more bool) {
 func (q *triageQueue) wait() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for q.busy || len(q.probes) > 0 {
+	for q.busy || len(q.probes) > 0 || len(q.sending) > 0 {
 		q.idle.Wait()
 	}
 }
@@ -236,6 +284,11 @@ func triageFailed(s *config.Settings, peerID int64, err error) {
 	logEvent(s, "triage_failed", "chat_id", peerID, "error", err.Error())
 }
 
+// triageRules — белый список целиком: у агента разбора он скрыт (Restrict).
+func triageRules(s *config.Settings) []config.ChatRule {
+	return append(s.Rules(), slices.Collect(maps.Values(s.HiddenChats))...)
+}
+
 // triageRuled — чат уже в белом списке: им занимаются его агенты.
 func triageRuled(s *config.Settings, peerID int64) bool {
 	idOf := func(r config.ChatRule) (int64, error) { return rulePeerID(r), nil }
@@ -245,7 +298,7 @@ func triageRuled(s *config.Settings, peerID int64) bool {
 			peerID = id
 		}
 	}
-	return slices.ContainsFunc(s.Rules(), func(r config.ChatRule) bool {
+	return slices.ContainsFunc(triageRules(s), func(r config.ChatRule) bool {
 		id, err := idOf(r)
 		return err == nil && id == peerID
 	})
@@ -253,7 +306,7 @@ func triageRuled(s *config.Settings, peerID int64) bool {
 
 // triageRuledName — чат в белом списке задан @username, а не id.
 func triageRuledName(s *config.Settings, username string) bool {
-	return username != "" && slices.ContainsFunc(s.Rules(), func(r config.ChatRule) bool {
+	return username != "" && slices.ContainsFunc(triageRules(s), func(r config.ChatRule) bool {
 		return strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(r.PeerString()), "@"), username)
 	})
 }
@@ -520,7 +573,7 @@ func TriageOnIncoming(ctx context.Context, s *config.Settings, peerID int64, msg
 func triageOutgoing(s *config.Settings, peerID int64, msgID int) {
 	if s.Triage.Enabled && peerID != 0 {
 		triageWork.startOwner(peerID, int64(msgID))
-		triageWork.push(true, func() {
+		triageWork.pushOwner(peerID, func() {
 			if err := triageOnOutgoing(s, peerID, triageSentByAgent(s, peerID, int64(msgID))); err == nil {
 				triageWork.endOwner(peerID, int64(msgID))
 			}

@@ -68,3 +68,67 @@ func TestLoadTriageRejects(t *testing.T) {
 		}
 	}
 }
+
+// agentsFile — config/agents.toml с одним агентом во временной установке.
+func agentsFile(t *testing.T, agent string) {
+	t.Helper()
+	old := Root
+	Root = t.TempDir()
+	t.Cleanup(func() { Root = old })
+	if err := os.MkdirAll(ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	text := "[[agent]]\nname = \"a\"\ntoken_env = \"TG_AGENT_A_TOKEN\"\n" + agent
+	if err := os.WriteFile(AgentsPath(), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadAgentsRole(t *testing.T) {
+	for text, triage := range map[string]bool{
+		"":                                false,
+		"chats = [\"test\"]\n":            false,
+		"role = \"\"\n":                   false,
+		"role = \"triage\"\n":             true,
+		"role = \"triage\"\nchats = []\n": true,
+	} {
+		agentsFile(t, text)
+		cfg, err := LoadAgents()
+		if err != nil || len(cfg.List) != 1 || cfg.List[0].IsTriage() != triage {
+			t.Errorf("%q: %+v, %v", text, cfg, err)
+		}
+	}
+	for _, text := range []string{
+		"role = \"admin\"\n", "role = \"Triage\"\n", "role = \" triage\"\n", "role = 1\n",
+		"role = \"triage\"\nchats = [\"test\"]\n",
+	} {
+		agentsFile(t, text)
+		_, err := LoadAgents()
+		var ce *Error
+		if !errors.As(err, &ce) {
+			t.Errorf("%q: ждали ошибку настройки, получили %v", text, err)
+		}
+	}
+	if (*Agent)(nil).IsTriage() {
+		t.Error("местный агент принят за агента разбора")
+	}
+}
+
+func TestRestrictTriage(t *testing.T) {
+	s := &Settings{Chats: map[string]ChatRule{"test": {Alias: "test", Peer: int64(7), Read: true}}, ChatOrder: []string{"test"},
+		Triage: TriageConfig{Enabled: true, MaxReplies: 4}}
+	// chats у агента разбора не бывает (LoadAgents), но и с ними чатов он не получит
+	got := s.Restrict(&Agent{Name: "a", Role: RoleTriage, Chats: []string{"test"}})
+	if len(got.Chats) != 0 || len(got.ChatOrder) != 0 || len(got.Rules()) != 0 {
+		t.Fatalf("агент разбора видит белый список: %+v", got.Chats)
+	}
+	if _, err := got.Resolve("test"); err == nil {
+		t.Fatal("чат белого списка нашёлся")
+	}
+	if got.Triage != s.Triage || len(got.HiddenChats) != 1 || len(s.Chats) != 1 {
+		t.Fatalf("настройки: %+v", got)
+	}
+	if regular := s.Restrict(&Agent{Name: "b", Chats: []string{"test"}}); len(regular.Chats) != 1 || regular.HiddenChats != nil {
+		t.Fatalf("обычный агент: %+v", regular)
+	}
+}

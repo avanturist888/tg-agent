@@ -149,6 +149,11 @@ func TestHTTPAgentScope(t *testing.T) {
 		t.Fatalf("агенту видны только его чаты:\n%s", text)
 	}
 
+	// убранный инструмент — ошибка агенту, а не падение службы
+	if _, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "tg_download_file", Arguments: map[string]any{}}); err == nil {
+		t.Fatal("tg_download_file вызван")
+	}
+
 	// чат из общего белого списка, но не из списка агента — для него не существует
 	res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "tg_read_chat", Arguments: map[string]any{"chat": "other"}})
 	if err != nil {

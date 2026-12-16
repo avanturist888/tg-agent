@@ -5,7 +5,9 @@ package mcpserver
 // запустить. Каждый запрос несёт bearer-токен агента из config/agents.toml
 // (сам токен — в .env); по нему служба узнаёт агента и урезает белый список
 // до его чатов (config.Settings.Restrict). Инструменты те же, что по stdio,
-// кроме tg_download_file: файл лёг бы на диск шлюза, а не к агенту.
+// кроме tg_download_file: файл лёг бы на диск шлюза, а не к агенту. У агента
+// разбора входящих (role = "triage") — свой сервер из четырёх инструментов
+// (triage.go).
 //
 // Транспорт живёт в службе (service/http.go). Без сессий: перезапуск службы
 // агенту незаметен, отдельного состояния на агента нет.
@@ -114,6 +116,7 @@ func (h *HTTP) authenticate(r *http.Request) (*config.Agent, string) {
 		return nil, "config/agents.toml не читается"
 	}
 	var found *config.Agent
+	matches := 0
 	for i := range cfg.List {
 		want := cfg.List[i].Token()
 		if len(want) < config.MinTokenLen {
@@ -121,12 +124,17 @@ func (h *HTTP) authenticate(r *http.Request) (*config.Agent, string) {
 		}
 		if subtle.ConstantTimeCompare([]byte(tok), []byte(want)) == 1 {
 			found = &cfg.List[i]
+			matches++
 		}
 	}
-	if found == nil {
+	switch matches {
+	case 1:
+		return found, ""
+	case 0:
 		return nil, "токен не принадлежит ни одному агенту из config/agents.toml"
 	}
-	return found, ""
+	// чьи права давать — неизвестно: у агента разбора они не те, что у обычного
+	return nil, "один токен у нескольких агентов в config/agents.toml — у каждого должен быть свой"
 }
 
 func (h *HTTP) logDenied(r *http.Request, why string) {
@@ -148,8 +156,13 @@ func (h *HTTP) logDenied(r *http.Request, why string) {
 // serverFor — MCP-сервер для одного запроса агента a: те же инструменты, в
 // контексте вызова — агент, каждый вызов — в аудит с его именем.
 func (h *HTTP) serverFor(a *config.Agent) *mcp.Server {
-	srv := New()
-	srv.RemoveTools("tg_download_file", "tg_search_public")
+	var srv *mcp.Server
+	if a.IsTriage() {
+		srv = newTriage()
+	} else {
+		srv = New()
+		srv.RemoveTools("tg_download_file", "tg_search_public")
+	}
 	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			res, err := next(WithAgent(ctx, a), method, req)
@@ -179,7 +192,9 @@ func (h *HTTP) logCall(a *config.Agent, call *mcp.CallToolRequest, res mcp.Resul
 	}
 	switch r := res.(type) {
 	case *mcp.CallToolResult:
-		if r.IsError || (len(r.Content) == 1 && isErrorText(r.Content[0])) {
+		// инструмента нет или аргументы не по схеме — SDK вернул только ошибку,
+		// а здесь типизированный nil
+		if r != nil && (r.IsError || (len(r.Content) == 1 && isErrorText(r.Content[0]))) {
 			kv = append(kv, "result", "error")
 		}
 	}
