@@ -293,6 +293,8 @@ type draftIn struct {
 	Files   []string `json:"files,omitempty" jsonschema:"локальные пути к файлам, до 10 штук"`
 	AsFiles bool     `json:"as_files,omitempty" jsonschema:"картинки тоже файлами, без сжатия (по умолчанию jpg/png уходят фото)"`
 	Topic   int      `json:"topic,omitempty" jsonschema:"тема форума, куда писать (id из tg_list_topics); при reply_to — по исходному сообщению"`
+
+	ScheduleAt string `json:"schedule_at,omitempty" jsonschema:"отложенная публикация самим Telegram: RFC3339 с поясом (2026-12-17T22:22:00+03:00), от 30 с до 365 дней"`
 }
 
 type pollIn struct {
@@ -691,9 +693,9 @@ sticker: '<pack>/<id>' из tg_stickers (без text/files). files: до 10 пу
 					if strings.TrimSpace(in.Text) != "" || len(in.Files) > 0 {
 						return nil, &core.Bad{Msg: "Стикер отправляется отдельным сообщением — без text и files."}
 					}
-					return core.DraftSticker(ctx, s, in.Chat, in.Sticker, in.ReplyTo, in.Note, in.Topic)
+					return core.DraftSticker(ctx, s, in.Chat, in.Sticker, in.ReplyTo, in.Note, in.Topic, in.ScheduleAt)
 				}
-				return core.DraftMessage(ctx, s, in.Chat, in.Text, in.ReplyTo, in.Note, in.Format, in.Files, in.AsFiles, in.Topic)
+				return core.DraftMessage(ctx, s, in.Chat, in.Text, in.ReplyTo, in.Note, in.Format, in.Files, in.AsFiles, in.Topic, in.ScheduleAt)
 			})
 		})
 

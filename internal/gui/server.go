@@ -399,6 +399,7 @@ func (s *Server) drafts(w http.ResponseWriter, r *http.Request) {
 		row := omap.New().Set("id", d.ID).Set("chat", d.Chat).Set("status", d.Status).Set("text", d.Text).
 			Set("note", d.Note).Set("fmt", d.Fmt).Set("created_at", d.CreatedAt).Set("expires_at", d.ExpiresAt).
 			Set("send_at", d.SendAt).Set("sent_at", d.SentAt).Set("message_id", d.MessageID).
+			Set("schedule_at", d.ScheduleAt).
 			Set("send_error", d.SendError).Set("approved_by", d.ApprovedBy()).Set("files", files)
 		out = append(out, row)
 	}

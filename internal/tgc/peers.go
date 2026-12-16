@@ -249,6 +249,51 @@ type Target struct {
 	// ScheduleIn — отправить отложенно через это время (0 — сразу). Ставит
 	// schedule_date MTProto: сообщение уйдёт сам Telegram в этот момент.
 	ScheduleIn time.Duration
+	// ScheduleAt — точное время публикации отложенного сообщения (schedule_at);
+	// важнее ScheduleIn.
+	ScheduleAt time.Time
+}
+
+// ScheduleLead — за сколько до ScheduleAt прекращаются любые попытки отправки:
+// ближе 10 с Telegram не откладывает сообщение, а публикует сразу; остальное —
+// запас на дорогу запроса.
+const ScheduleLead = 15 * time.Second
+
+// scheduleUnix — schedule_date запроса; false — отправить сразу.
+func (t Target) scheduleUnix() (int, bool) {
+	switch {
+	case !t.ScheduleAt.IsZero():
+		return int(t.ScheduleAt.Unix()), true
+	case t.ScheduleIn > 0:
+		return int(ServerNow().Add(t.ScheduleIn).Unix()), true
+	}
+	return 0, false
+}
+
+// schedule ставит schedule_date в готовый запрос, прямо перед отправкой.
+// Назначенное время прошло, пока ждали связь или грузили файл, — отказ:
+// Telegram опубликовал бы такое сообщение сразу.
+func (t Target) schedule(req interface{ SetScheduleDate(int) }) error {
+	at, ok := t.scheduleUnix()
+	if !ok {
+		return nil
+	}
+	if !t.ScheduleAt.IsZero() && t.ScheduleAt.Sub(ServerNow()) < ScheduleLead {
+		return &PreSend{Err: &Bad{"Время отложенной публикации (" + t.ScheduleAt.Format(time.RFC3339) +
+			") прошло или вот-вот наступит, а Telegram ещё не получил сообщение — не отправляю, чтобы оно не вышло сразу."}}
+	}
+	req.SetScheduleDate(at)
+	return nil
+}
+
+// scheduleRPCContext — контекст отправляющего запроса: gotd без ответа
+// повторяет его каждые 5 с, и повтор впритык к ScheduleAt Telegram опубликовал
+// бы сразу. Учитывает поправку серверного времени Telegram. Без ScheduleAt — ctx как есть.
+func scheduleRPCContext(ctx context.Context, t Target) (context.Context, context.CancelFunc) {
+	if t.ScheduleAt.IsZero() {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, t.ScheduleAt.Add(-ScheduleLead-cachedClockOffset()))
 }
 
 // MarkedID — id в формате Bot API: -100… для каналов, -… для групп.

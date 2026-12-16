@@ -72,7 +72,7 @@ func parseAudioAttribute(raw []byte, name string) (*tg.DocumentAttributeAudio, e
 	return a, nil
 }
 
-func (c *Conn) sendAudio(ctx context.Context, t Target, path string, reply *int64) ([]int, error) {
+func (c *Conn) sendAudio(ctx context.Context, t Target, path string, reply *int64) ([]Sent, error) {
 	a, err := audioAttribute(ctx, path)
 	if err != nil {
 		return nil, &PreSend{err}
@@ -93,16 +93,9 @@ func (c *Conn) sendAudio(ctx context.Context, t Target, path string, reply *int6
 		},
 		RandomID: randomID(),
 	}
-	if t.ScheduleIn > 0 {
-		req.SetScheduleDate(int(time.Now().Add(t.ScheduleIn).Unix()))
-	}
 	if r := replyTo(reply, t.Topic); r != nil {
 		req.ReplyTo = r
 	}
-	res, err := c.API.MessagesSendMedia(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	ids, _ := sent(res, []int64{req.RandomID})
-	return ids, nil
+	ids, _, err := c.sendMedia(ctx, t, req)
+	return ids, err
 }

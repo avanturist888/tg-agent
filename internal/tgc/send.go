@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
@@ -28,31 +27,44 @@ func randomID() int64 {
 	return int64(binary.LittleEndian.Uint64(b[:]))
 }
 
-// sent — id и дата отправленных сообщений из ответа Telegram, в порядке randomIDs.
-func sent(u tg.UpdatesClass, randomIDs []int64) (ids []int, date int) {
+// Sent — отправленное сообщение: Scheduled — стоит в отложенных Telegram, и ID
+// тогда — id очереди; иначе оно уже опубликовано.
+type Sent struct {
+	ID        int
+	Scheduled bool
+}
+
+// sent — отправленные сообщения и их дата из ответа Telegram, в порядке
+// randomIDs. Отложено или опубликовано — по ответу, а не по просьбе: впритык к
+// сроку Telegram публикует сразу. Ответ молчит — верим просьбе (asked).
+func sent(u tg.UpdatesClass, randomIDs []int64, asked bool) (out []Sent, date int) {
 	byRandom := map[int64]int{}
-	var fallback []int
+	var ids, fallback []int
+	var queued, published bool
 	collect := func(list []tg.UpdateClass) {
 		for _, up := range list {
 			switch v := up.(type) {
 			case *tg.UpdateMessageID:
 				byRandom[v.RandomID] = v.ID
 			case *tg.UpdateNewMessage:
+				published = true
 				fallback = append(fallback, v.Message.GetID())
 				date = max(date, messageDate(v.Message))
 			case *tg.UpdateNewChannelMessage:
+				published = true
 				fallback = append(fallback, v.Message.GetID())
 				date = max(date, messageDate(v.Message))
 			case *tg.UpdateNewScheduledMessage:
 				// поставлено в очередь отложенных: id очереди (у доставленного
 				// он сменится — связывает служба, scheduled_relinked)
+				queued = true
 				fallback = append(fallback, v.Message.GetID())
 			}
 		}
 	}
 	switch v := u.(type) {
 	case *tg.UpdateShortSentMessage:
-		return []int{v.ID}, v.Date
+		return []Sent{{ID: v.ID}}, v.Date
 	case *tg.Updates:
 		collect(v.Updates)
 	case *tg.UpdatesCombined:
@@ -68,7 +80,34 @@ func sent(u tg.UpdatesClass, randomIDs []int64) (ids []int, date int) {
 	if len(ids) == 0 {
 		ids = fallback
 	}
-	return ids, date
+	for _, id := range ids {
+		out = append(out, Sent{ID: id, Scheduled: queued || asked && !published})
+	}
+	return out, date
+}
+
+// sendMedia — отправить готовый запрос с медиа; schedule_date ставит сама.
+func (c *Conn) sendMedia(ctx context.Context, t Target, req *tg.MessagesSendMediaRequest) ([]Sent, int, error) {
+	if err := t.schedule(req); err != nil {
+		return nil, 0, err
+	}
+	ctx, cancel := scheduleRPCContext(ctx, t)
+	defer cancel()
+	res, err := c.API.MessagesSendMedia(ctx, req)
+	if err != nil {
+		return nil, 0, err
+	}
+	_, asked := req.GetScheduleDate()
+	out, date := sent(res, []int64{req.RandomID}, asked)
+	return out, date, nil
+}
+
+// mark — отметить в ответе, что сообщение стоит в отложенных.
+func (m Sent) mark(out *omap.Map) *omap.Map {
+	if m.Scheduled {
+		out.Set("scheduled", true)
+	}
+	return out
 }
 
 // replyTo — ответ на id; в теме форума (topic > 1) — в этой теме: новое
@@ -96,32 +135,35 @@ func replyTo(id *int64, topic int) tg.InputReplyToClass {
 // откатываемся на обычное сообщение с классической markdown-разметкой —
 // сообщение важнее красоты.
 func (c *Conn) SendMessage(ctx context.Context, t Target, text string, reply *int64, format string) (*omap.Map, error) {
-	send := func(req *tg.MessagesSendMessageRequest) (int, int, error) {
+	send := func(req *tg.MessagesSendMessageRequest) (Sent, int, error) {
 		req.Peer = t.Input
 		req.RandomID = randomID()
 		req.NoWebpage = true
 		if r := replyTo(reply, t.Topic); r != nil {
 			req.ReplyTo = r
 		}
-		if t.ScheduleIn > 0 {
-			req.SetScheduleDate(int(time.Now().Add(t.ScheduleIn).Unix()))
+		if err := t.schedule(req); err != nil {
+			return Sent{}, 0, err
 		}
+		ctx, cancel := scheduleRPCContext(ctx, t)
+		defer cancel()
 		res, err := c.API.MessagesSendMessage(ctx, req)
 		if err != nil {
-			return 0, 0, err
+			return Sent{}, 0, err
 		}
-		ids, date := sent(res, []int64{req.RandomID})
+		_, asked := req.GetScheduleDate()
+		ids, date := sent(res, []int64{req.RandomID}, asked)
 		if len(ids) == 0 {
-			return 0, 0, fmt.Errorf("Telegram не вернул id отправленного сообщения")
+			return Sent{}, 0, fmt.Errorf("Telegram не вернул id отправленного сообщения")
 		}
 		return ids[0], date, nil
 	}
-	result := func(id, date int, format string) *omap.Map {
+	result := func(m Sent, date int, format string) *omap.Map {
 		var d any
 		if date != 0 {
 			d = isoTime(date)
 		}
-		return omap.New().Set("message_id", id).Set("date", d).Set("format", format)
+		return m.mark(omap.New().Set("message_id", m.ID).Set("date", d).Set("format", format))
 	}
 
 	if format == "markdown" {
@@ -203,7 +245,7 @@ func BeforeSend(err error) bool {
 // SendFiles — отправить файлы альбомами до 10 штук: фото одним, документы
 // другим — смешивать их в одном альбоме Telegram не даёт. reply получает
 // первый альбом.
-func (c *Conn) SendFiles(ctx context.Context, t Target, files []OutFile, reply *int64) ([]int, error) {
+func (c *Conn) SendFiles(ctx context.Context, t Target, files []OutFile, reply *int64) ([]Sent, error) {
 	var photos, docs, voices, audio, videos []string
 	for _, f := range files {
 		switch {
@@ -219,7 +261,7 @@ func (c *Conn) SendFiles(ctx context.Context, t Target, files []OutFile, reply *
 			docs = append(docs, f.Path)
 		}
 	}
-	var ids []int
+	var ids []Sent
 	// Tracks keep their input order and are sent as audio, separately from
 	// photo/document groups. A failure preserves the already sent IDs.
 	for _, p := range audio {
@@ -357,7 +399,7 @@ func packWaveform(v []int) []byte {
 	return out
 }
 
-func (c *Conn) sendVoice(ctx context.Context, t Target, path string, reply *int64) ([]int, error) {
+func (c *Conn) sendVoice(ctx context.Context, t Target, path string, reply *int64) ([]Sent, error) {
 	file, err := uploader.NewUploader(c.API).FromPath(ctx, path)
 	if err != nil {
 		return nil, &PreSend{err}
@@ -376,18 +418,11 @@ func (c *Conn) sendVoice(ctx context.Context, t Target, path string, reply *int6
 		},
 		RandomID: randomID(),
 	}
-	if t.ScheduleIn > 0 {
-		req.SetScheduleDate(int(time.Now().Add(t.ScheduleIn).Unix()))
-	}
 	if r := replyTo(reply, t.Topic); r != nil {
 		req.ReplyTo = r
 	}
-	res, err := c.API.MessagesSendMedia(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	ids, _ := sent(res, []int64{req.RandomID})
-	return ids, nil
+	ids, _, err := c.sendMedia(ctx, t, req)
+	return ids, err
 }
 
 func photoRejected(err error) bool {
@@ -396,7 +431,7 @@ func photoRejected(err error) bool {
 }
 
 // sendAlbum — одно сообщение или альбом: все фото или все документы.
-func (c *Conn) sendAlbum(ctx context.Context, t Target, paths []string, photo bool, reply *int64) ([]int, error) {
+func (c *Conn) sendAlbum(ctx context.Context, t Target, paths []string, photo bool, reply *int64) ([]Sent, error) {
 	up := uploader.NewUploader(c.API)
 	var media []tg.InputMediaClass
 	for _, p := range paths {
@@ -417,18 +452,11 @@ func (c *Conn) sendAlbum(ctx context.Context, t Target, paths []string, photo bo
 	}
 	if len(media) == 1 {
 		req := &tg.MessagesSendMediaRequest{Peer: t.Input, Media: media[0], RandomID: randomID()}
-		if t.ScheduleIn > 0 {
-			req.SetScheduleDate(int(time.Now().Add(t.ScheduleIn).Unix()))
-		}
 		if r := replyTo(reply, t.Topic); r != nil {
 			req.ReplyTo = r
 		}
-		res, err := c.API.MessagesSendMedia(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		ids, _ := sent(res, []int64{req.RandomID})
-		return ids, nil
+		ids, _, err := c.sendMedia(ctx, t, req)
+		return ids, err
 	}
 	// альбом: файлы сначала загружаем как медиа, потом шлём одним запросом
 	var single []tg.InputSingleMedia
@@ -448,17 +476,20 @@ func (c *Conn) sendAlbum(ctx context.Context, t Target, paths []string, photo bo
 		single = append(single, tg.InputSingleMedia{Media: in, RandomID: r})
 	}
 	req := &tg.MessagesSendMultiMediaRequest{Peer: t.Input, MultiMedia: single}
-	if t.ScheduleIn > 0 {
-		req.SetScheduleDate(int(time.Now().Add(t.ScheduleIn).Unix()))
+	if err := t.schedule(req); err != nil {
+		return nil, err
 	}
 	if r := replyTo(reply, t.Topic); r != nil {
 		req.ReplyTo = r
 	}
+	ctx, cancel := scheduleRPCContext(ctx, t)
+	defer cancel()
 	res, err := c.API.MessagesSendMultiMedia(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	ids, _ := sent(res, randoms)
+	_, asked := req.GetScheduleDate()
+	ids, _ := sent(res, randoms, asked)
 	return ids, nil
 }
 

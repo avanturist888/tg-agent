@@ -273,7 +273,7 @@ func TestRemoteAgentScope(t *testing.T) {
 	}
 
 	// файлы с диска шлюза и скачивание на него — не для агента из контейнера
-	if _, err := DraftMessage(ctx, agent, "test", "x", nil, "", "", []string{"C:/secret.txt"}, false, 0); err == nil ||
+	if _, err := DraftMessage(ctx, agent, "test", "x", nil, "", "", []string{"C:/secret.txt"}, false, 0, ""); err == nil ||
 		!strings.Contains(err.Error(), "files недоступны") {
 		t.Fatalf("файлы от агента из контейнера: %v", err)
 	}
@@ -283,7 +283,7 @@ func TestRemoteAgentScope(t *testing.T) {
 
 	// черновики чужих чатов агенту не видны
 	box := outbox.New(s.DataDir())
-	mine, err := DraftMessage(ctx, agent, "test", "привет", nil, "", "", nil, false, 0)
+	mine, err := DraftMessage(ctx, agent, "test", "привет", nil, "", "", nil, false, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}

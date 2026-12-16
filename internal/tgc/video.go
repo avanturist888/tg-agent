@@ -41,10 +41,10 @@ func videoAttribute(ctx context.Context, path string) (*tg.DocumentAttributeVide
 func parseVideoAttribute(raw []byte) (*tg.DocumentAttributeVideo, error) {
 	var info struct {
 		Streams []struct {
-			CodecType    string `json:"codec_type"`
-			CodecName    string `json:"codec_name"`
-			Width        int    `json:"width"`
-			Height      int `json:"height"`
+			CodecType   string `json:"codec_type"`
+			CodecName   string `json:"codec_name"`
+			Width       int    `json:"width"`
+			Height      int    `json:"height"`
 			Disposition struct {
 				AttachedPic int `json:"attached_pic"`
 			} `json:"disposition"`
@@ -131,7 +131,7 @@ func videoThumb(ctx context.Context, path string) []byte {
 	return data
 }
 
-func (c *Conn) sendVideo(ctx context.Context, t Target, path string, reply *int64) ([]int, error) {
+func (c *Conn) sendVideo(ctx context.Context, t Target, path string, reply *int64) ([]Sent, error) {
 	attr, err := videoAttribute(ctx, path)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -164,16 +164,9 @@ func (c *Conn) sendVideo(ctx context.Context, t Target, path string, reply *int6
 		Media:    media,
 		RandomID: randomID(),
 	}
-	if t.ScheduleIn > 0 {
-		req.SetScheduleDate(int(time.Now().Add(t.ScheduleIn).Unix()))
-	}
 	if r := replyTo(reply, t.Topic); r != nil {
 		req.ReplyTo = r
 	}
-	res, err := c.API.MessagesSendMedia(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	ids, _ := sent(res, []int64{req.RandomID})
-	return ids, nil
+	ids, _, err := c.sendMedia(ctx, t, req)
+	return ids, err
 }

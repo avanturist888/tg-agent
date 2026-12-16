@@ -3,6 +3,7 @@ package bot
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"tgagent/internal/outbox"
 )
@@ -103,5 +104,30 @@ func TestCardDeleteDraft(t *testing.T) {
 		if !strings.Contains(mdAuto, want) {
 			t.Fatalf("CardMarkdown auto_send missing %q:\n%s", want, mdAuto)
 		}
+	}
+}
+
+// Время отложенной публикации — в обеих карточках, местное; на кнопке — что
+// она делает. Без него карточка прежняя.
+func TestCardScheduleAt(t *testing.T) {
+	at := time.Date(2026, 12, 17, 22, 22, 0, 0, time.Local)
+	sendAt := time.Now().Add(10 * time.Second).Format(time.RFC3339)
+	utc := at.UTC()
+	d := &outbox.Draft{ID: "x", Chat: "test", Fmt: "markdown", Text: "пост", ScheduleAt: &utc}
+	for _, card := range []string{CardMarkdown(d, "Тест", "", ""), CardHTML(d, "Тест", "", "")} {
+		if !strings.Contains(card, "⏰ Отложено на: 17.12.2026 22:22") {
+			t.Fatalf("нет времени публикации:\n%s", card)
+		}
+	}
+	if verb(d) != "Отложить" {
+		t.Fatalf("кнопка: %s", verb(d))
+	}
+	d.Status, d.SendAt = outbox.Scheduled, &sendAt
+	if st := ScheduledStatus(d); !strings.Contains(st, "отложенные") || !strings.Contains(st, "17.12.2026 22:22") {
+		t.Fatalf("статус автоотправки: %s", st)
+	}
+	d.ScheduleAt = nil
+	if strings.Contains(CardMarkdown(d, "Тест", "", ""), "Отложено") || verb(d) != "Отправить" {
+		t.Fatal("обычный черновик показан отложенным")
 	}
 }

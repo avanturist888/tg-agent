@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/gotd/td/tg"
 
@@ -103,21 +102,17 @@ func (c *Conn) SendPoll(ctx context.Context, t Target, p PollOut, reply *int64) 
 		}
 	}
 	req := &tg.MessagesSendMediaRequest{Peer: t.Input, Media: media, RandomID: randomID()}
-	if t.ScheduleIn > 0 {
-		req.SetScheduleDate(int(time.Now().Add(t.ScheduleIn).Unix()))
-	}
 	if r := replyTo(reply, t.Topic); r != nil {
 		req.ReplyTo = r
 	}
-	res, err := c.API.MessagesSendMedia(ctx, req)
+	ids, date, err := c.sendMedia(ctx, t, req)
 	if err != nil {
 		return nil, err
 	}
-	ids, date := sent(res, []int64{req.RandomID})
 	if len(ids) == 0 {
 		return nil, fmt.Errorf("Telegram не вернул id отправленного опроса")
 	}
-	out := omap.New().Set("message_id", ids[0])
+	out := ids[0].mark(omap.New().Set("message_id", ids[0].ID))
 	if date != 0 {
 		out.Set("date", isoTime(date))
 	}

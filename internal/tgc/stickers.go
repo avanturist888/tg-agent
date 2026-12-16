@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf16"
 
 	"github.com/gotd/td/tg"
@@ -327,14 +326,10 @@ func (c *Conn) SendSticker(ctx context.Context, t Target, pack string, docID int
 	if r := replyTo(reply, t.Topic); r != nil {
 		req.ReplyTo = r
 	}
-	if t.ScheduleIn > 0 {
-		req.SetScheduleDate(int(time.Now().Add(t.ScheduleIn).Unix()))
-	}
-	res, err := c.API.MessagesSendMedia(ctx, req)
+	ids, date, err := c.sendMedia(ctx, t, req)
 	if err != nil {
 		return nil, err
 	}
-	ids, date := sent(res, []int64{req.RandomID})
 	if len(ids) == 0 {
 		return nil, fmt.Errorf("Telegram не вернул id отправленного стикера")
 	}
@@ -342,7 +337,7 @@ func (c *Conn) SendSticker(ctx context.Context, t Target, pack string, docID int
 	if date != 0 {
 		d = isoTime(date)
 	}
-	return omap.New().Set("message_id", ids[0]).Set("date", d).Set("format", "sticker"), nil
+	return ids[0].mark(omap.New().Set("message_id", ids[0].ID).Set("date", d).Set("format", "sticker")), nil
 }
 
 // customEmojis — кастомные эмодзи из текста сообщения (обычного или rich).

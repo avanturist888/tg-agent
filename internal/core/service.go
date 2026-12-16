@@ -30,12 +30,16 @@ import (
 	"tgagent/internal/tgc"
 )
 
-// Denied — запрет: чат вне списка, нет прав, режим не тот.
-type Denied struct{ Msg string }
+// Denied — запрет: чат вне списка, нет прав, режим не тот. MaybeSent — отказ
+// повторять: черновик уже ушёл целиком или частью.
+type Denied struct {
+	Msg       string
+	MaybeSent bool
+}
 
 func (e *Denied) Error() string { return e.Msg }
 
-func denied(format string, a ...any) error { return &Denied{fmt.Sprintf(format, a...)} }
+func denied(format string, a ...any) error { return &Denied{Msg: fmt.Sprintf(format, a...)} }
 
 // Отправка черновика сорвалась — дошло ли до получателя? От ответа зависит,
 // можно ли повторить её самим.
@@ -83,6 +87,15 @@ func classifySend(err error) error {
 		return err
 	}
 	return &Uncertain{Err: err}
+}
+
+// maybeSent — после этой ошибки сообщение могло дойти целиком или частью.
+func maybeSent(err error) bool {
+	var (
+		d *Denied
+		u *Uncertain
+	)
+	return errors.As(err, &u) || errors.As(err, &d) && d.MaybeSent
 }
 
 func clamp(limit int, s *config.Settings) int {
@@ -1051,7 +1064,8 @@ func sentAs(f outbox.FileSnap) string {
 // DraftMessage — tg_draft_message. Ничего не отправляет само; в чате с
 // автоотправкой ставит сообщение в очередь с окном на отмену.
 // asFiles — картинки тоже документами, без сжатия (иначе jpg/png уходят фото).
-func DraftMessage(ctx context.Context, s *config.Settings, chat, text string, replyTo *int64, note, format string, files []string, asFiles bool, topic int) (*omap.Map, error) {
+// scheduleAt — время нативной отложенной публикации Telegram (RFC3339, "" — сразу).
+func DraftMessage(ctx context.Context, s *config.Settings, chat, text string, replyTo *int64, note, format string, files []string, asFiles bool, topic int, scheduleAt string) (*omap.Map, error) {
 	rule, err := sendable(s, chat)
 	if err != nil {
 		return nil, err
@@ -1072,6 +1086,11 @@ func DraftMessage(ctx context.Context, s *config.Settings, chat, text string, re
 	if s.Agent != nil && len(files) > 0 {
 		return nil, &Bad{Msg: remoteNoFiles}
 	}
+	auto := rule.AutoSend()
+	publishAt, err := parseScheduleAt(s, auto, scheduleAt)
+	if err != nil {
+		return nil, err
+	}
 	var (
 		mentionNotes []*omap.Map
 		topicName    string
@@ -1088,7 +1107,6 @@ func DraftMessage(ctx context.Context, s *config.Settings, chat, text string, re
 		}
 	}
 	box := outbox.New(s.DataDir())
-	auto := rule.AutoSend()
 	var (
 		d     *outbox.Draft
 		snaps []outbox.FileSnap
@@ -1111,7 +1129,8 @@ func DraftMessage(ctx context.Context, s *config.Settings, chat, text string, re
 			}
 		}
 		opts := outbox.CreateOpts{ID: id, Chat: rule.Alias, Text: text, ReplyTo: replyTo, TTLMin: s.DraftTTLMin,
-			Note: note, Fmt: format, Files: snaps, Origin: draftOrigin(s), Topic: topic, TopicTitle: topicName}
+			Note: note, Fmt: format, Files: snaps, Origin: draftOrigin(s), Topic: topic, TopicTitle: topicName,
+			ScheduleAt: publishAt}
 		if auto {
 			at := time.Now().Add(time.Duration(s.AutoSendDelaySec) * time.Second)
 			opts.SendAt = &at
@@ -1137,6 +1156,9 @@ func DraftMessage(ctx context.Context, s *config.Settings, chat, text string, re
 	}
 	if auto {
 		kv = append(kv, "auto_send_at", *d.SendAt)
+	}
+	if d.ScheduleAt != nil {
+		kv = append(kv, "schedule_at", scheduleText(d))
 	}
 	logEvent(s, "draft", kv...)
 
@@ -1174,6 +1196,11 @@ func finishDraft(ctx context.Context, s *config.Settings, rule config.ChatRule, 
 		what, button = "действие в BotFather ВЫПОЛНИТСЯ САМО", "«Выполнить» проводит диалог с BotFather само"
 	case d.Leave != nil:
 		what, button = "выход ВЫПОЛНИТСЯ САМ", "«Выйти» выходит из чатов само"
+	case d.ScheduleAt != nil:
+		what, button = "сообщение САМО ВСТАНЕТ В ОТЛОЖЕННЫЕ Telegram", "«Отложить» ставит сообщение в отложенные Telegram само"
+	}
+	if d.ScheduleAt != nil {
+		out.Set("schedule_at", scheduleText(d))
 	}
 	// fresh — актуальный статус черновика из базы одним чтением: пока
 	// показывали карточку, автоотправка могла уйти или черновик — отмениться.
@@ -1326,7 +1353,7 @@ func DeliverApproved(ctx context.Context, s *config.Settings, draftID, by string
 		// не ставим.
 		if d, gerr := box.Get(draftID); gerr == nil && d.Status == outbox.Approved {
 			msg := fmt.Sprintf("%s: %v", errName(err), err)
-			if d, merr := box.MarkSendError(draftID, msg); merr == nil {
+			if d, merr := box.MarkSendError(draftID, msg, maybeSent(err)); merr == nil {
 				card(ctx, s, d.BotMessageID, d, "⚠️ **Не отправлено** — "+bot.MDEscape(msg))
 			}
 		}
@@ -1350,7 +1377,8 @@ func deliverClaimed(ctx context.Context, s *config.Settings, draftID, by string)
 		return nil, denied("Черновик %s в статусе '%s', отправить нельзя.", draftID, d.Status)
 	}
 	if mid, ok := unsavedSent(s, draftID); ok {
-		return nil, denied("Черновик %s уже отправлен (message_id %d), отметка в базу ещё не записалась — второй раз не отправляю.", draftID, mid)
+		return nil, &Denied{MaybeSent: true, Msg: fmt.Sprintf("Черновик %s уже отправлен (message_id %d), "+
+			"отметка в базу ещё не записалась — второй раз не отправляю.", draftID, mid)}
 	}
 	if d.Leave != nil { // выход из каналов и групп: по снимкам черновика
 		result, err := deliverLeave(ctx, s, d, by)
@@ -1359,12 +1387,21 @@ func deliverClaimed(ctx context.Context, s *config.Settings, draftID, by string)
 	if d.DeleteOf != 0 && !s.IsTelegram() {
 		return nil, &Bad{Msg: fmt.Sprintf("Удаление сообщений пока доступно только в Telegram (%s не поддерживается).", NetName(s.Network))}
 	}
-	result, err := deliverNet(ctx, s, rule, d)
+	if scheduleMissed(d) {
+		return nil, notSent(&Bad{Msg: fmt.Sprintf("Время отложенной публикации (%s) прошло или вот-вот наступит, "+
+			"пока черновик ждал отправки, — не отправляю, чтобы сообщение не вышло сразу. %s", scheduleText(d), scheduleAdvice(d))})
+	}
+	result, err := deliverDraft(ctx, s, rule, d)
 	if err != nil {
+		if d.ScheduleAt != nil && maybeSent(err) {
+			return nil, fmt.Errorf("%w. %s", err, scheduleCheck)
+		}
 		return nil, err
 	}
 	return finishDelivery(s, rule, d, draftID, by, result)
 }
+
+var deliverDraft = deliverNet // тесты подменяют
 
 // deliverNet — отправить черновик в сеть профиля; ошибка — с пометкой, могло
 // ли сообщение дойти (classifySend).
@@ -1430,7 +1467,7 @@ func deliverTelegram(ctx context.Context, s *config.Settings, rule config.ChatRu
 type draftSender interface {
 	SendMessage(ctx context.Context, t tgc.Target, text string, reply *int64, format string) (*omap.Map, error)
 	EditMessage(ctx context.Context, t tgc.Target, id int, text, format string) (*omap.Map, error)
-	SendFiles(ctx context.Context, t tgc.Target, files []tgc.OutFile, reply *int64) ([]int, error)
+	SendFiles(ctx context.Context, t tgc.Target, files []tgc.OutFile, reply *int64) ([]tgc.Sent, error)
 	SendPoll(ctx context.Context, t tgc.Target, p tgc.PollOut, reply *int64) (*omap.Map, error)
 	SendVote(ctx context.Context, t tgc.Target, msgID int, options []int) (*omap.Map, error)
 	SendSticker(ctx context.Context, t tgc.Target, pack string, docID int64, reply *int64) (*omap.Map, error)
@@ -1440,7 +1477,9 @@ type draftSender interface {
 
 // sendDraft — отправить черновик (или правку / удаление) и вернуть ответ с message_id.
 func sendDraft(ctx context.Context, c draftSender, t tgc.Target, d *outbox.Draft) (*omap.Map, error) {
-	if d.EditOf == 0 && d.DeleteOf == 0 && d.Vote == nil && t.Kind == "self" {
+	if d.ScheduleAt != nil {
+		t.ScheduleAt = *d.ScheduleAt
+	} else if d.EditOf == 0 && d.DeleteOf == 0 && d.Vote == nil && t.Kind == "self" {
 		t.ScheduleIn = time.Minute // Избранное: уведомление приходит только на отложенные
 	}
 	res, err := sendDraftBody(ctx, c, t, d)
@@ -1452,9 +1491,6 @@ func sendDraft(ctx context.Context, c draftSender, t tgc.Target, d *outbox.Draft
 	}
 	if peerID := t.MarkedID(); peerID != 0 {
 		res.Set("peer_id", peerID)
-	}
-	if t.ScheduleIn > 0 {
-		res.Set("scheduled", true)
 	}
 	return res, nil
 }
@@ -1524,21 +1560,32 @@ func sendDraftBody(ctx context.Context, c draftSender, t tgc.Target, d *outbox.D
 		if d.Text != "" {
 			reply = nil
 		}
-		ids, err := c.SendFiles(ctx, t, files, reply)
+		sent, err := c.SendFiles(ctx, t, files, reply)
 		if err != nil {
 			// текст или часть файлов уже ушли — повтор всего черновика
 			// продублировал бы их у получателя: отказ окончательный (как в
 			// WhatsApp и MAX), а не временный сбой
-			if d.Text != "" || len(ids) > 0 {
-				return nil, &Denied{Msg: fmt.Sprintf("часть сообщения ушла (%s), дальше ошибка — повторять не стал, чтобы не продублировать: %v",
-					partialWhat(d.Text != "", len(ids)), err)}
+			if d.Text != "" || len(sent) > 0 {
+				return nil, &Denied{MaybeSent: true, Msg: fmt.Sprintf("часть сообщения ушла (%s), дальше ошибка — повторять не стал, чтобы не продублировать: %v",
+					partialWhat(d.Text != "", len(sent)), err)}
 			}
 			return nil, err
 		}
-		if _, ok := result.Get("message_id"); !ok && len(ids) > 0 {
+		ids, queued := make([]int, len(sent)), make([]bool, len(sent))
+		for i, m := range sent {
+			ids[i], queued[i] = m.ID, m.Scheduled
+		}
+		if _, ok := result.Get("message_id"); !ok && len(sent) > 0 {
 			result.Set("message_id", ids[0])
+			if queued[0] {
+				result.Set("scheduled", true)
+			}
 		}
 		result.Set("file_message_ids", ids)
+		main, _ := result.Get("scheduled")
+		if slices.Contains(queued, main != true) { // часть отложена, часть вышла сразу
+			result.Set("file_scheduled", queued)
+		}
 	}
 	return result, nil
 }
@@ -1575,6 +1622,7 @@ type unsavedMark struct {
 	At             string  `json:"at"`
 	PeerID         int64   `json:"peer_id,omitempty"`
 	Scheduled      bool    `json:"scheduled,omitempty"`
+	FileScheduled  []bool  `json:"file_scheduled,omitempty"`
 }
 
 // markSentDurably — MarkSent с несколькими быстрыми повторами; не легло —
@@ -1620,6 +1668,7 @@ func writeUnsaved(s *config.Settings, draftID string, msgID int64, at string, me
 		At:             at,
 		PeerID:         sm.PeerID,
 		Scheduled:      sm.Scheduled,
+		FileScheduled:  sm.FileScheduled,
 	})
 	return fsx.WriteFile(p, raw, 0o600)
 }
@@ -1673,6 +1722,7 @@ func finishUnsaved(ctx context.Context, s *config.Settings) {
 			done, err := box.MarkSent(id, v.MessageID, v.At, outbox.SentMeta{
 				PeerID:         v.PeerID,
 				Scheduled:      v.Scheduled,
+				FileScheduled:  v.FileScheduled,
 				FileMessageIDs: v.FileMessageIDs,
 			})
 			if err != nil {
@@ -1695,6 +1745,8 @@ func finishDelivery(s *config.Settings, rule config.ChatRule, d *outbox.Draft, d
 	msgID := toInt64(mid)
 	pid, _ := result.Get("peer_id")
 	sched, _ := result.Get("scheduled")
+	fileSched, _ := result.Get("file_scheduled")
+	fileQueued, _ := fileSched.([]bool)
 	fids, _ := result.Get("file_message_ids")
 	fileIDs := toInt64Slice(fids)
 	// сообщение уже ушло — ошибку записи статуса не выдаём за провал
@@ -1702,6 +1754,7 @@ func finishDelivery(s *config.Settings, rule config.ChatRule, d *outbox.Draft, d
 	markSentDurably(s, box, draftID, msgID, outbox.SentMeta{
 		PeerID:         toInt64(pid),
 		Scheduled:      sched == true,
+		FileScheduled:  fileQueued,
 		FileMessageIDs: fileIDs,
 	})
 	attach.Drop(s, draftID)
@@ -1716,8 +1769,13 @@ func finishDelivery(s *config.Settings, rule config.ChatRule, d *outbox.Draft, d
 	if len(fileIDs) > 0 {
 		logFields = append(logFields, "file_message_ids", fileIDs)
 	}
+	out := omap.New().Set("draft_id", draftID).Set("chat", s.Ref(rule.Alias)).Set("sent", true).Merge(result)
+	if d.ScheduleAt != nil {
+		logFields = append(logFields, "schedule_at", scheduleText(d))
+		out.Set("schedule_at", scheduleText(d))
+	}
 	logEvent(s, "send", logFields...)
-	return omap.New().Set("draft_id", draftID).Set("chat", s.Ref(rule.Alias)).Set("sent", true).Merge(result), nil
+	return out, nil
 }
 
 func toInt64(v any) int64 {
@@ -1855,6 +1913,9 @@ func ListDrafts(s *config.Settings, status string) (*omap.Map, error) {
 		}
 		if d.SendAt != nil {
 			row.Set("send_at", *d.SendAt)
+		}
+		if d.ScheduleAt != nil {
+			row.Set("schedule_at", scheduleText(d))
 		}
 		if d.SendError != nil {
 			row.Set("send_error", *d.SendError)

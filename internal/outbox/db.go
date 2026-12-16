@@ -200,6 +200,7 @@ func newDraft(opts CreateOpts, now time.Time) *Draft {
 		Fmt:        cmpOr(opts.Fmt, "markdown"),
 		Files:      opts.Files,
 		Note:       opts.Note,
+		ScheduleAt: opts.ScheduleAt,
 		Topic:      opts.Topic,
 		TopicTitle: opts.TopicTitle,
 		EditOf:     opts.EditOf,
@@ -250,7 +251,10 @@ func (o *Outbox) insert(d *Draft, now time.Time) error {
 		// старые решённые — за пределами keep новейших
 		// кроме тех, чей итог ещё не показан в карточке (CardDue, ждущий
 		// итог в card_states), и тех, у кого есть квитанция ушедшего
-		// (sent-unsaved): без черновика уборка их уже не покажет и не допишет
+		// (sent-unsaved): без черновика уборка их уже не покажет и не допишет;
+		// и отправленных с schedule_at — до суток после публикации: сначала в
+		// черновик вписывается настоящий id (RelinkScheduled), потом его
+		// ещё должен успеть увидеть агент (tg_list_drafts)
 		unsaved, err := unsavedIDs(o.Dir)
 		if err != nil {
 			return err
@@ -262,7 +266,9 @@ func (o *Outbox) insert(d *Draft, now time.Time) error {
 				AND coalesce(json_extract(c.body, '$.shown'), 0) = 0
 				AND coalesce(json_extract(c.body, '$.status'), '') != ''
 				AND json_extract(c.body, '$.status') NOT LIKE '⏳%')
-			AND id NOT IN (SELECT value FROM json_each(?))`, Sent, Cancelled, Expired, keep, unsaved)
+			AND NOT (status = ? AND coalesce(CAST(strftime('%s', json_extract(body, '$.schedule_at')) AS INTEGER), 0) > ?)
+			AND id NOT IN (SELECT value FROM json_each(?))`, Sent, Cancelled, Expired, keep,
+			Sent, now.Add(-24*time.Hour).Unix(), unsaved)
 		return err
 	})
 }
@@ -556,6 +562,10 @@ func (o *Outbox) ClaimSend(id string) (*Claim, *Draft, error) {
 			return err
 		}
 		claim = &Claim{o: o, ID: id, pid: me, since: at, Retry: attempts > 0 && d.SendError == nil}
+		if claim.Retry && !d.MaybeSent {
+			d.MaybeSent = true
+			return save(ctx, tx, d)
+		}
 		return nil
 	})
 	if err != nil {

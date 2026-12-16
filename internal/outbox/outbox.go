@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -132,9 +133,17 @@ type Draft struct {
 	Fmt            string
 	Files          []FileSnap
 	SendError      *string
-	Note           string
-	History        []json.RawMessage
-	SendAt         *string // только у scheduled
+	// MaybeSent — одна из попыток могла дойти целиком или частью (обрыв после
+	// начала отправки, ушла часть): новый черновик вслепую задвоил бы её.
+	// Не снимается следующим сбоем «точно не ушло», только отправкой.
+	MaybeSent bool
+	Note      string
+	History   []json.RawMessage
+	SendAt    *string // только у scheduled
+	// ScheduleAt — когда Telegram сам опубликует сообщение (нативное
+	// отложенное, schedule_date); nil — сразу. К окну автоотправки SendAt
+	// отношения не имеет.
+	ScheduleAt *time.Time
 	// Topic — тема форума, куда уйдёт сообщение (0 — не форум), TopicTitle — её название
 	Topic      int
 	TopicTitle string
@@ -186,8 +195,8 @@ type Draft struct {
 var known = map[string]bool{
 	"id": true, "chat": true, "text": true, "reply_to": true, "created_at": true, "expires_at": true,
 	"status": true, "origin": true, "approved_at": true, "sent_at": true, "message_id": true,
-	"file_message_ids": true, "bot_message_id": true, "fmt": true, "files": true, "send_error": true, "note": true,
-	"history": true, "send_at": true, "topic": true, "topic_title": true, "edit_of": true, "edit_old": true, "edit_peer": true,
+	"file_message_ids": true, "bot_message_id": true, "fmt": true, "files": true, "send_error": true, "maybe_sent": true, "note": true,
+	"history": true, "send_at": true, "schedule_at": true, "topic": true, "topic_title": true, "edit_of": true, "edit_old": true, "edit_peer": true,
 	"delete_of": true, "delete_old": true, "delete_peer": true, "peer_id": true, "scheduled": true,
 	"main_scheduled": true, "file_scheduled": true, "scheduled_queue_ids": true, "repaired": true,
 	"poll": true, "vote": true, "bot": true, "sticker": true, "leave": true, "card_due": true, "card_due_at": true,
@@ -214,8 +223,14 @@ func (d *Draft) MarshalJSON() ([]byte, error) {
 	if len(d.FileMessageIDs) > 0 {
 		m.Set("file_message_ids", d.FileMessageIDs)
 	}
+	if d.MaybeSent {
+		m.Set("maybe_sent", true)
+	}
 	if d.SendAt != nil {
 		m.Set("send_at", d.SendAt)
+	}
+	if d.ScheduleAt != nil {
+		m.Set("schedule_at", d.ScheduleAt)
 	}
 	if d.Topic != 0 {
 		m.Set("topic", d.Topic).Set("topic_title", d.TopicTitle)
@@ -291,9 +306,11 @@ func (d *Draft) UnmarshalJSON(data []byte) error {
 		Fmt               string            `json:"fmt"`
 		Files             []FileSnap        `json:"files"`
 		SendError         *string           `json:"send_error"`
+		MaybeSent         bool              `json:"maybe_sent,omitempty"`
 		Note              string            `json:"note"`
 		History           []json.RawMessage `json:"history"`
 		SendAt            *string           `json:"send_at"`
+		ScheduleAt        *time.Time        `json:"schedule_at,omitempty"`
 		Topic             int               `json:"topic"`
 		TopicTitle        string            `json:"topic_title"`
 		EditOf            int64             `json:"edit_of"`
@@ -323,7 +340,7 @@ func (d *Draft) UnmarshalJSON(data []byte) error {
 		ID: aux.ID, Chat: aux.Chat, Text: aux.Text, ReplyTo: aux.ReplyTo, CreatedAt: aux.CreatedAt,
 		ExpiresAt: aux.ExpiresAt, Status: aux.Status, Origin: aux.Origin, ApprovedAt: aux.ApprovedAt,
 		SentAt: aux.SentAt, MessageID: aux.MessageID, FileMessageIDs: aux.FileMessageIDs, BotMessageID: aux.BotMessageID, Fmt: aux.Fmt,
-		Files: aux.Files, SendError: aux.SendError, Note: aux.Note, History: aux.History, SendAt: aux.SendAt,
+		Files: aux.Files, SendError: aux.SendError, MaybeSent: aux.MaybeSent, Note: aux.Note, History: aux.History, SendAt: aux.SendAt, ScheduleAt: aux.ScheduleAt,
 		Topic: aux.Topic, TopicTitle: aux.TopicTitle, EditOf: aux.EditOf, EditOld: aux.EditOld, EditPeer: aux.EditPeer,
 		DeleteOf: aux.DeleteOf, DeleteOld: aux.DeleteOld, DeletePeer: aux.DeletePeer, PeerID: aux.PeerID,
 		Scheduled: aux.Scheduled, MainScheduled: aux.MainScheduled, FileScheduled: aux.FileScheduled, Repaired: aux.Repaired, Poll: aux.Poll, Vote: aux.Vote,
@@ -391,6 +408,15 @@ func (d *Draft) IsExpired(now time.Time) bool {
 	return now.After(exp)
 }
 
+// ScheduleLabel — время отложенной публикации для владельца: местное, вида
+// «17.12.2026 22:22»; пусто — публикация сразу.
+func (d *Draft) ScheduleLabel() string {
+	if d.ScheduleAt == nil {
+		return ""
+	}
+	return d.ScheduleAt.Local().Format("02.01.2006 15:04")
+}
+
 // AddHistory дописывает событие (пары ключ, значение) в историю.
 func (d *Draft) AddHistory(kv ...any) {
 	m := omap.New()
@@ -435,6 +461,8 @@ type CreateOpts struct {
 	Files   []FileSnap
 	// SendAt != nil — автоотправка: черновик сразу scheduled
 	SendAt *time.Time
+	// ScheduleAt — время публикации нативного отложенного сообщения Telegram
+	ScheduleAt *time.Time
 	// Origin — кто создал: "" — местный агент, "agent:<имя>" — агент из контейнера
 	Origin string
 	// Topic, TopicTitle — тема форума (0 — не форум)
@@ -553,10 +581,15 @@ func (o *Outbox) AttachCard(id string, messageID int64) (*Draft, error) {
 	})
 }
 
-func (o *Outbox) MarkSendError(id, msg string) (*Draft, error) {
+// MarkSendError — записать сбой отправки; maybeSent — эта попытка могла дойти
+// целиком или частью (Draft.MaybeSent).
+func (o *Outbox) MarkSendError(id, msg string, maybeSent ...bool) (*Draft, error) {
 	return o.Update(id, func(d *Draft) error {
 		short := truncate(msg, 500)
 		d.SendError = &short
+		if len(maybeSent) > 0 && maybeSent[0] {
+			d.MaybeSent = true
+		}
 		d.AddHistory("event", "send_failed", "at", audit.Now(), "error", truncate(msg, 300))
 		return nil
 	})
@@ -629,11 +662,14 @@ func dedupPositiveIDs(ids []int64) []int64 {
 }
 
 // SentMeta — дополнительные сведения об отправке (стабильный peer, флаг
-// отложенной доставки в Избранное и id сообщений вложений), сохраняются вместе с MarkSent.
+// отложенной доставки и id сообщений вложений), сохраняются вместе с MarkSent.
+// FileScheduled — какие из FileMessageIDs стоят в отложенных, если не все как
+// Scheduled (Telegram отложил текст, а файл впритык к сроку опубликовал сразу).
 type SentMeta struct {
 	PeerID         int64
 	Scheduled      bool
 	FileMessageIDs []int64
+	FileScheduled  []bool
 }
 
 func (o *Outbox) MarkSent(id string, messageID int64, at string, meta ...SentMeta) (*Draft, error) {
@@ -645,6 +681,7 @@ func (o *Outbox) MarkSent(id string, messageID int64, at string, meta ...SentMet
 	return o.Update(id, func(d *Draft) error {
 		d.Status = Sent
 		d.SendError = nil
+		d.MaybeSent = false
 		d.SentAt = &at
 		d.MessageID = &messageID
 		d.FileMessageIDs = fileIDs
@@ -654,12 +691,14 @@ func (o *Outbox) MarkSent(id string, messageID int64, at string, meta ...SentMet
 		d.Scheduled = sm.Scheduled
 		d.MainScheduled = false
 		d.FileScheduled = nil
-		if sm.Scheduled && len(fileIDs) > 0 {
-			d.MainScheduled = messageID > 0
-			d.FileScheduled = make([]bool, len(fileIDs))
-			for i := range d.FileScheduled {
-				d.FileScheduled[i] = true
-			}
+		files := sm.FileScheduled
+		if len(files) != len(fileIDs) { // не сказано отдельно — как у всего черновика
+			files = slices.Repeat([]bool{sm.Scheduled}, len(fileIDs))
+		}
+		if sm.Scheduled && len(fileIDs) > 0 || slices.Contains(files, true) {
+			d.Scheduled = true
+			d.MainScheduled = sm.Scheduled && messageID > 0
+			d.FileScheduled = slices.Clone(files)
 		}
 		d.CardDue, d.CardDueAt = false, ""
 		d.dueCard(time.Now())

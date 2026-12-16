@@ -343,3 +343,92 @@ func TestRelinkScheduled(t *testing.T) {
 		t.Fatalf("повторное связывание: %v %v", relinked, err)
 	}
 }
+
+// Отложенное в Telegram не выбрасывается уборкой, пока не опубликовано: иначе
+// настоящий id некуда вписать. Опубликованное давно — обычный решённый.
+func TestCreateKeepsScheduledUntilPublished(t *testing.T) {
+	o := New(t.TempDir())
+	queued := func(at time.Time) *Draft {
+		d, err := o.Create(CreateOpts{Chat: "c", Text: "пост", TTLMin: 60, ScheduleAt: &at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.Approve(d.ID, "t"); err != nil {
+			t.Fatal(err)
+		}
+		if d, err = o.MarkSent(d.ID, 7, "2026-12-16T10:00:00+00:00", SentMeta{PeerID: 1, Scheduled: true}); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	zone := time.FixedZone("", 3*3600)
+	future := time.Now().Add(30 * 24 * time.Hour).Truncate(time.Second).In(zone)
+	old := queued(time.Now().Add(-48 * time.Hour).In(zone))
+	wait := queued(future)
+	for range keep + 5 {
+		d, err := o.Create(CreateOpts{Chat: "c", Text: "x", TTLMin: 60})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.Cancel(d.ID, "t"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := o.Get(wait.ID)
+	if err != nil {
+		t.Fatalf("ждущий публикации выброшен: %v", err)
+	}
+	if got.ScheduleAt == nil || !got.ScheduleAt.Equal(future) || got.SendAt != nil {
+		t.Fatalf("schedule_at не сохранился: %v, send_at %v", got.ScheduleAt, got.SendAt)
+	}
+	if _, err := o.Get(old.ID); err == nil {
+		t.Fatal("давно опубликованный хранится вечно")
+	}
+	rel, err := o.RelinkScheduled(1, [][2]int64{{7, 900}})
+	if err != nil || len(rel) != 1 || rel[0].Real != 900 {
+		t.Fatalf("настоящий id не вписан: %+v, %v", rel, err)
+	}
+}
+
+// Настоящий id вписан (RelinkScheduled) — черновик ещё сутки после публикации
+// виден в tg_list_drafts, даже за пределами keep; потом — обычный решённый.
+func TestCreateKeepsRelinkedForDay(t *testing.T) {
+	o := New(t.TempDir())
+	published := func(queue int64, ago time.Duration) *Draft {
+		at := time.Now().Add(-ago)
+		d, err := o.Create(CreateOpts{Chat: "c", Text: "пост", TTLMin: 60, ScheduleAt: &at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.Approve(d.ID, "t"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.MarkSent(d.ID, queue, "2026-12-16T10:00:00+00:00", SentMeta{PeerID: 1, Scheduled: true}); err != nil {
+			t.Fatal(err)
+		}
+		if rel, err := o.RelinkScheduled(1, [][2]int64{{queue, queue + 900}}); err != nil || len(rel) != 1 {
+			t.Fatalf("перепривязка: %+v, %v", rel, err)
+		}
+		return d
+	}
+	fresh, old := published(7, 23*time.Hour), published(8, 25*time.Hour)
+	for range keep + 5 {
+		d, err := o.Create(CreateOpts{Chat: "c", Text: "x", TTLMin: 60})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.Cancel(d.ID, "t"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := o.Get(fresh.ID)
+	if err != nil {
+		t.Fatalf("опубликованный меньше суток назад выброшен: %v", err)
+	}
+	if got.Scheduled || got.MessageID == nil || *got.MessageID != 907 {
+		t.Fatalf("настоящий id: %+v", got)
+	}
+	if _, err := o.Get(old.ID); err == nil {
+		t.Fatal("опубликованный больше суток назад хранится вечно")
+	}
+}

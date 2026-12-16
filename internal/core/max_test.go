@@ -92,7 +92,7 @@ func TestMaxSerialize(t *testing.T) {
 func TestMaxDraftLimits(t *testing.T) {
 	s, _ := maxEnv(t)
 	s.SendPolicy = "bot_approval"
-	if _, err := DraftMessage(context.Background(), s, "team", "x", nil, "", "", nil, false, 5); err == nil {
+	if _, err := DraftMessage(context.Background(), s, "team", "x", nil, "", "", nil, false, 5, ""); err == nil {
 		t.Fatal("темы в MAX нет")
 	}
 	text, els := maxText(&outbox.Draft{Text: "**да**", Fmt: "markdown"})

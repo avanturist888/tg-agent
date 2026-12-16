@@ -424,6 +424,7 @@ async function loadDrafts() {
         ${d.note ? `<div class="meta">Повод: ${esc(d.note)}</div>` : ""}
         <div class="text md">${(d.fmt === "plain" ? esc(d.text).replace(/\n/g, "<br>") : md(d.text)) || "<i>без текста — только файлы</i>"}</div>
         ${d.files.length ? `<div class="meta">📎 ${d.files.map(esc).join(", ")}</div>` : ""}
+        ${d.schedule_at ? `<div class="meta">⏰ Отложено на: ${fmtTime(d.schedule_at)}</div>` : ""}
         ${d.send_error ? `<div class="meta" style="color:var(--bad)">${esc(d.send_error)}</div>` : ""}
         ${d.status === "sent" ? `<div class="meta">Ушло ${fmtTime(d.sent_at)}, id ${esc(d.message_id)}${d.approved_by ? " · одобрил: " + esc(d.approved_by) : ""}</div>` : ""}
         <div class="row" style="margin-top:8px">

@@ -94,7 +94,7 @@ func ViewSticker(ctx context.Context, s *config.Settings, pack, viewID string) (
 }
 
 // DraftSticker — черновик отправки стикера (через тот же контур подтверждения и автоотправки).
-func DraftSticker(ctx context.Context, s *config.Settings, chat, sticker string, replyTo *int64, note string, topic int) (*omap.Map, error) {
+func DraftSticker(ctx context.Context, s *config.Settings, chat, sticker string, replyTo *int64, note string, topic int, scheduleAt string) (*omap.Map, error) {
 	rule, err := sendable(s, chat)
 	if err != nil {
 		return nil, err
@@ -107,6 +107,11 @@ func DraftSticker(ctx context.Context, s *config.Settings, chat, sticker string,
 		return nil, err
 	}
 	canonical := fmt.Sprintf("%s/%d", pack, docID)
+	auto := rule.AutoSend()
+	publishAt, err := parseScheduleAt(s, auto, scheduleAt)
+	if err != nil {
+		return nil, err
+	}
 	topic, topicName, err := draftTopic(ctx, s, rule, topic, replyTo)
 	if err != nil {
 		return nil, err
@@ -114,9 +119,8 @@ func DraftSticker(ctx context.Context, s *config.Settings, chat, sticker string,
 	opts := outbox.CreateOpts{
 		Chat: rule.Alias, ReplyTo: replyTo, TTLMin: s.DraftTTLMin,
 		Note: note, Origin: draftOrigin(s), Topic: topic, TopicTitle: topicName,
-		Sticker: canonical,
+		Sticker: canonical, ScheduleAt: publishAt,
 	}
-	auto := rule.AutoSend()
 	if auto {
 		at := time.Now().Add(time.Duration(s.AutoSendDelaySec) * time.Second)
 		opts.SendAt = &at
@@ -131,6 +135,9 @@ func DraftSticker(ctx context.Context, s *config.Settings, chat, sticker string,
 	}
 	if auto {
 		kv = append(kv, "auto_send_at", *d.SendAt)
+	}
+	if d.ScheduleAt != nil {
+		kv = append(kv, "schedule_at", scheduleText(d))
 	}
 	logEvent(s, "draft_sticker", kv...)
 	out := omap.New().Set("draft_id", d.ID).Set("chat", s.Ref(rule.Alias))

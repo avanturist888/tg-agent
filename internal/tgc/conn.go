@@ -147,6 +147,7 @@ func Run(ctx context.Context, s *config.Settings, o Opts, fn func(ctx context.Co
 }
 
 func (c *Conn) start(ctx context.Context, client *telegram.Client, s *config.Settings, o Opts, fn func(ctx context.Context, c *Conn) error) error {
+	recordServerTime(client.Config().Date)
 	c.API = client.API()
 	if !o.NoAuth {
 		st, err := client.Auth().Status(ctx)

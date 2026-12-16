@@ -318,6 +318,9 @@ func CardMarkdown(d *outbox.Draft, title, note, status string) string {
 	if d.Topic != 0 {
 		head = append(head, "Тема: **"+MDEscape(topicLabel(d))+"**")
 	}
+	if at := d.ScheduleLabel(); at != "" {
+		head = append(head, "⏰ Отложено на: "+at)
+	}
 	if note != "" {
 		head = append(head, "Повод: "+richtext.PreserveBreaks(MDEscape(note)))
 	}
@@ -480,6 +483,9 @@ func CardHTML(d *outbox.Draft, title, note, status string) string {
 	if d.Topic != 0 {
 		head = append(head, "Тема: <b>"+html.EscapeString(topicLabel(d))+"</b>")
 	}
+	if at := d.ScheduleLabel(); at != "" {
+		head = append(head, "⏰ Отложено на: "+at)
+	}
 	if note != "" {
 		head = append(head, "Повод: "+html.EscapeString(note))
 	}
@@ -542,6 +548,9 @@ func verb(d *outbox.Draft) string {
 	}
 	if d.Leave != nil {
 		return "Выйти"
+	}
+	if d.ScheduleAt != nil {
+		return "Отложить"
 	}
 	return "Отправить"
 }
@@ -625,6 +634,9 @@ func ScheduledStatus(d *outbox.Draft) string {
 	}
 	if d.DeleteOf != 0 {
 		return fmt.Sprintf("⏳ **Удалится в %s**, если не отменить. Можно удалить сразу.", when)
+	}
+	if at := d.ScheduleLabel(); at != "" {
+		return fmt.Sprintf("⏳ **Встанет в отложенные в %s** (выйдет %s), если не отменить. Можно поставить сразу.", when, at)
 	}
 	return fmt.Sprintf("⏳ **Уйдёт в %s**, если не отменить. Можно отправить сразу.", when)
 }

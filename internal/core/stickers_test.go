@@ -40,7 +40,7 @@ func TestDraftStickerLifecycle(t *testing.T) {
 	}
 	s.ChatOrder = []string{"team"}
 
-	out, err := DraftSticker(context.Background(), s, "team", "CatsPack/6111222333444555666", nil, "тест", 0)
+	out, err := DraftSticker(context.Background(), s, "team", "CatsPack/6111222333444555666", nil, "тест", 0, "")
 	if err != nil {
 		t.Fatalf("DraftSticker failed: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestDraftStickerLifecycle(t *testing.T) {
 		"team": {Alias: "team", Peer: int64(100), Title: "Team", Read: true, Send: true},
 	}
 	maxS.ChatOrder = []string{"team"}
-	if _, err := DraftSticker(context.Background(), maxS, "team", "CatsPack/123", nil, "", 0); err == nil {
+	if _, err := DraftSticker(context.Background(), maxS, "team", "CatsPack/123", nil, "", 0, ""); err == nil {
 		t.Fatal("DraftSticker should fail on MAX")
 	}
 	if _, err := React(context.Background(), maxS, "team", 1, "custom:123"); err == nil {

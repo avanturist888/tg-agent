@@ -33,6 +33,38 @@ var (
 	skewChecked time.Time
 )
 
+// cachedClockOffset — последняя измеренная поправка серверного времени Telegram
+// (положительная, если сервер впереди наших часов; 0, если ещё не мерили).
+func cachedClockOffset() time.Duration {
+	skewMu.Lock()
+	defer skewMu.Unlock()
+	return skewValue
+}
+
+// ServerNow — текущее время по часам Telegram (с учётом последней поправки).
+func ServerNow() time.Time {
+	return time.Now().Add(cachedClockOffset())
+}
+
+// recordServerTime — обновить поправку часов по времени сервера из MTProto
+// (tg.Config.Date), если HTTP-проба к api.telegram.org не сработала или устарела.
+func recordServerTime(unixSec int) {
+	if unixSec <= 0 {
+		return
+	}
+	skewMu.Lock()
+	defer skewMu.Unlock()
+	if !skewChecked.IsZero() && time.Since(skewChecked) < time.Hour {
+		return
+	}
+	server := time.Unix(int64(unixSec), 0).Add(500 * time.Millisecond)
+	off := server.Sub(time.Now())
+	if off > -2*time.Second && off < 2*time.Second {
+		off = 0
+	}
+	skewValue, skewChecked = off, time.Now()
+}
+
 // ClockOffset — насколько серверное время Telegram впереди нашего
 // (отрицательное — наши часы спешат). Кэшируется на час.
 func ClockOffset(s *config.Settings) time.Duration {

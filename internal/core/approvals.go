@@ -810,6 +810,9 @@ func deliver(ctx context.Context, s *config.Settings, draftID, by string) string
 		// повторять вслепую нельзя, решает человек или агент
 		msg := "прошлая попытка отправки прервалась без итога — сообщение могло уйти частью или целиком. " +
 			"Проверь чат; повторить — tg_send_draft"
+		if cur.ScheduleAt != nil {
+			msg = "прошлая попытка отправки прервалась без итога. " + scheduleCheck
+		}
 		_ = audit.Log(s.AuditPath(), "send_uncertain", "draft_id", draftID, "by", by)
 		if _, err := box.MarkSendError(draftID, msg); err != nil {
 			_ = audit.Log(s.AuditPath(), "mark_error_failed", "draft_id", draftID, "error", err.Error())
@@ -817,8 +820,9 @@ func deliver(ctx context.Context, s *config.Settings, draftID, by string) string
 		return "⚠️ **Не отправлено автоматически** — " + bot.MDEscape(msg)
 	}
 	var (
-		result *omap.Map
-		errMsg string
+		result    *omap.Map
+		errMsg    string
+		uncertain bool // последняя попытка могла дойти
 	)
 	for attempt := 1; attempt <= 3; attempt++ {
 		r, err := sendClaimed(ctx, s, draftID, by)
@@ -826,7 +830,7 @@ func deliver(ctx context.Context, s *config.Settings, draftID, by string) string
 			result = r
 			break
 		}
-		errMsg = fmt.Sprintf("%s: %v", errName(err), err)
+		errMsg, uncertain = fmt.Sprintf("%s: %v", errName(err), err), maybeSent(err)
 		var (
 			d *Denied
 			u *Uncertain
@@ -838,6 +842,9 @@ func deliver(ctx context.Context, s *config.Settings, draftID, by string) string
 			break
 		}
 		_ = audit.Log(s.AuditPath(), "send_failed", "draft_id", draftID, "attempt", attempt, "error", err.Error())
+		if scheduleMissed(cur) {
+			break // к назначенному времени уже не успеть
+		}
 		if attempt < 3 {
 			select {
 			case <-ctx.Done():
@@ -856,7 +863,7 @@ func deliver(ctx context.Context, s *config.Settings, draftID, by string) string
 		if errMsg == "" {
 			errMsg = "неизвестная ошибка"
 		}
-		if _, err := box.MarkSendError(draftID, errMsg); err != nil {
+		if _, err := box.MarkSendError(draftID, errMsg, uncertain); err != nil {
 			_ = audit.Log(s.AuditPath(), "mark_error_failed", "draft_id", draftID, "error", err.Error())
 		}
 		return "⚠️ **Не отправлено** — " + bot.MDEscape(errMsg)
@@ -1127,6 +1134,8 @@ func CloseCard(ctx context.Context, s *config.Settings, draftID string, result *
 		summary = fmt.Sprintf("✅ **Отправлено** в %s (id %v)", time.Now().Format("15:04"), mid)
 		if d.Leave != nil {
 			summary = leaveSummary(d)
+		} else if d.ScheduleAt != nil {
+			summary = sentSummary(s, d, mid)
 		}
 	}
 	card(ctx, s, d.BotMessageID, d, summary)
@@ -1608,6 +1617,11 @@ func WaitForDecision(ctx context.Context, s *config.Settings, draftID string, ti
 			"Владелец НАЖАЛ «Выйти», но выйти не вышло (error, leave.failed). Повтор — tg_send_draft(draft_id): "+
 				"новое подтверждение не нужно, уже покинутые чаты пропускаются."), nil
 	}
+	if d.Status == outbox.Approved && d.SendError != nil && d.ScheduleAt != nil && (d.MaybeSent || scheduleMissed(d)) {
+		return omap.New().Set("draft_id", draftID).Set("chat", s.Ref(d.Chat)).Set("status", "send_failed").
+			Set("error", *d.SendError).Set("schedule_at", scheduleText(d)).Set("hint",
+			scheduleAdvice(d)), nil
+	}
 	if d.Status == outbox.Approved && d.SendError != nil {
 		return omap.New().Set("draft_id", draftID).Set("chat", s.Ref(d.Chat)).Set("status", "send_failed").
 			Set("error", *d.SendError).Set("hint",
@@ -1645,6 +1659,16 @@ func WaitForDecision(ctx context.Context, s *config.Settings, draftID string, ti
 			hint = "Выход выполнен: left — из каких вышел, failed — где не вышло и почему."
 		} else if d.DeleteOf != 0 {
 			hint = "Удалено."
+		} else if d.ScheduleAt != nil && d.HasScheduledPending() {
+			if mixedSchedule(d) {
+				hint = "Часть сообщений стоит в отложенных Telegram (опубликуется в schedule_at, их id пока из очереди и " +
+					"сменятся после публикации — tg_list_drafts), но часть Telegram опубликовал сразу в чат — скажи владельцу."
+			} else {
+				hint = "Стоит в отложенных Telegram: опубликуется само в schedule_at. message_id — пока id очереди, " +
+					"после публикации он сменится на настоящий (tg_list_drafts)."
+			}
+		} else if d.ScheduleAt != nil && !wasQueued(d) {
+			hint = "Telegram не отложил сообщение, а опубликовал сразу: оно уже в чате — скажи владельцу."
 		} else {
 			hint = "Отправлено."
 		}
@@ -1659,6 +1683,9 @@ func WaitForDecision(ctx context.Context, s *config.Settings, draftID string, ti
 		Set("message_id", d.MessageID).Set("hint", hint)
 	if len(d.FileMessageIDs) > 0 {
 		out.Set("file_message_ids", d.FileMessageIDs)
+	}
+	if d.ScheduleAt != nil {
+		out.Set("schedule_at", scheduleText(d))
 	}
 	if d.Bot != nil {
 		if r := botOpResult(s, draftID); r != nil {
@@ -1811,6 +1838,12 @@ func sentSummary(s *config.Settings, d *outbox.Draft, mid any) string {
 		if t, err := time.Parse(time.RFC3339, *d.SentAt); err == nil {
 			at = t.Local()
 		}
+	}
+	if label := d.ScheduleLabel(); label != "" && wasQueued(d) {
+		if mixedSchedule(d) {
+			return fmt.Sprintf("✅ **Часть отложена на %s, часть вышла сразу** в «%s» (в %s)", label, bot.MDEscape(title(s, d)), at.Format("15:04"))
+		}
+		return fmt.Sprintf("✅ **Отложено на %s** в «%s» (поставлено в %s)", label, bot.MDEscape(title(s, d)), at.Format("15:04"))
 	}
 	return fmt.Sprintf("✅ **%s** в «%s» в %s (id %v)", done, bot.MDEscape(title(s, d)), at.Format("15:04"), mid)
 }

@@ -23,12 +23,31 @@ type fakeSender struct {
 	msg                          tg.MessageClass
 	msgErr                       error
 	delErr                       error
+	msgSendErr                   error // SendMessage: ответа нет
+	publishNow                   bool  // Telegram не отложил, а опубликовал сразу
+	filesNow                     bool  // то же, но только файлы
+}
+
+// reply — ответ отправки: просили отложить — стоит в отложенных.
+func (f *fakeSender) reply(target tgc.Target, id int, format string) *omap.Map {
+	out := omap.New().Set("message_id", id).Set("format", format)
+	if f.queued(target) {
+		out.Set("scheduled", true)
+	}
+	return out
+}
+
+func (f *fakeSender) queued(target tgc.Target) bool {
+	return (target.ScheduleIn > 0 || !target.ScheduleAt.IsZero()) && !f.publishNow
 }
 
 func (f *fakeSender) SendMessage(_ context.Context, target tgc.Target, _ string, _ *int64, format string) (*omap.Map, error) {
 	f.sent++
 	f.lastTarget = target
-	return omap.New().Set("message_id", 3606036).Set("format", "rich_"+format), nil
+	if f.msgSendErr != nil {
+		return nil, f.msgSendErr
+	}
+	return f.reply(target, 3606036, "rich_"+format), nil
 }
 
 func (f *fakeSender) EditMessage(_ context.Context, target tgc.Target, id int, _, format string) (*omap.Map, error) {
@@ -40,7 +59,7 @@ func (f *fakeSender) EditMessage(_ context.Context, target tgc.Target, id int, _
 func (f *fakeSender) SendPoll(_ context.Context, target tgc.Target, p tgc.PollOut, _ *int64) (*omap.Map, error) {
 	f.polls = append(f.polls, p)
 	f.lastTarget = target
-	return omap.New().Set("message_id", 900).Set("format", "poll"), nil
+	return f.reply(target, 900, "poll"), nil
 }
 
 func (f *fakeSender) SendVote(_ context.Context, target tgc.Target, msgID int, _ []int) (*omap.Map, error) {
@@ -50,7 +69,7 @@ func (f *fakeSender) SendVote(_ context.Context, target tgc.Target, msgID int, _
 
 func (f *fakeSender) SendSticker(_ context.Context, target tgc.Target, _ string, _ int64, _ *int64) (*omap.Map, error) {
 	f.lastTarget = target
-	return omap.New().Set("message_id", 901).Set("format", "sticker"), nil
+	return f.reply(target, 901, "sticker"), nil
 }
 
 func (f *fakeSender) Message(_ context.Context, target tgc.Target, id int) (tg.MessageClass, *tgc.Batch, error) {
@@ -70,13 +89,13 @@ func (f *fakeSender) DeleteMessages(_ context.Context, target tgc.Target, _ []in
 	return f.delErr
 }
 
-func (f *fakeSender) SendFiles(_ context.Context, target tgc.Target, files []tgc.OutFile, _ *int64) ([]int, error) {
+func (f *fakeSender) SendFiles(_ context.Context, target tgc.Target, files []tgc.OutFile, _ *int64) ([]tgc.Sent, error) {
 	f.files++
 	f.fileArgs = append(f.fileArgs, files...)
 	f.lastTarget = target
-	ids := make([]int, len(files))
+	ids := make([]tgc.Sent, len(files))
 	for i := range ids {
-		ids[i] = 500 + i
+		ids[i] = tgc.Sent{ID: 500 + i, Scheduled: f.queued(target) && !f.filesNow}
 	}
 	if f.filesErr != nil {
 		return ids[:f.filesOK], f.filesErr
