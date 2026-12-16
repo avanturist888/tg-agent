@@ -85,6 +85,9 @@ func save(path string, lines []string, old []byte) error {
 	if err == nil {
 		_, _, err = config.LoadSets(path)
 	}
+	if err == nil {
+		_, err = config.LoadTriage(path)
+	}
 	if err != nil {
 		_ = fsx.WriteFile(path, old, 0o600)
 		return fmt.Errorf("правка сломала бы %s, отменена: %w", path, err)

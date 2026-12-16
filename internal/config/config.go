@@ -201,6 +201,8 @@ type Settings struct {
 	Sets []ChatSet
 	// Manage — права вне белого списка ([manage])
 	Manage Manage
+	// Triage — разбор входящих от незнакомых ([incoming_triage])
+	Triage TriageConfig
 	// Agent — вызов от агента из контейнера (HTTP): Chats уже урезаны до его
 	// чатов (Restrict). nil — местный агент или владелец.
 	Agent *Agent
@@ -573,6 +575,10 @@ func load(requireCredentials bool) (*Settings, error) {
 	if err != nil {
 		return nil, err
 	}
+	triage, err := LoadTriage(ChatsFile())
+	if err != nil {
+		return nil, err
+	}
 	chats, order = mergeSets(chats, order, sets, LoadSetsState())
 	return &Settings{
 		APIID:              id,
@@ -597,6 +603,7 @@ func load(requireCredentials bool) (*Settings, error) {
 		ChatOrder:          order,
 		Sets:               sets,
 		Manage:             manage,
+		Triage:             triage,
 		SharedBot:          shared,
 		Network:            network,
 		MaxNotify:          maxNotify,

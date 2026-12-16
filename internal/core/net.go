@@ -36,6 +36,14 @@ type network interface {
 	catchup(ctx context.Context, s *config.Settings)
 	dialogs(ctx context.Context) ([]tgc.DialogRow, error)
 	selfLabel() string
+	// archiveChat — убрать чат в архив (спам из разбора входящих); архива у
+	// сети нет — ошибка с объяснением
+	archiveChat(ctx context.Context, peerID int64) error
+	// triageProbe — кто собеседник и что ему писали мы, по свежей истории;
+	// errTriageOffline — связи нет или пропущенное ещё не догнали
+	triageProbe(ctx context.Context, peerID int64) (TriageProbe, error)
+	// chatIDs — рабочий номер чата и номера слитых с ним
+	chatIDs(ctx context.Context, peerID int64) (id int64, merged []int64, err error)
 }
 
 // netOf — сеть профиля; nil — Telegram.
@@ -169,3 +177,12 @@ func (maxNet) dialogs(ctx context.Context) ([]tgc.DialogRow, error) {
 	return rows, nil
 }
 func (maxNet) selfLabel() string { return maxSelfLabel() }
+
+// archiveChat — в протоколе MAX, который знает maxc, нет ни опкода архива,
+// ни записи папок и беззвучности (папки — только чтение, OpFoldersGet).
+// Угадывать опкод на живом аккаунте нельзя, поэтому — честный отказ.
+func (maxNet) archiveChat(context.Context, int64) error {
+	return &Bad{Msg: "В MAX убрать чат в архив шлюз не умеет (такой операции в известной части протокола нет) — чат остаётся на месте."}
+}
+
+func (maxNet) chatIDs(_ context.Context, id int64) (int64, []int64, error) { return id, nil, nil }

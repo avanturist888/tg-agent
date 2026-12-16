@@ -23,12 +23,14 @@ const (
 	TChatSets        = "chat_sets"
 	TCardStates      = "card_states"
 	TSpoilerGrants   = "spoiler_grants"
+	TTriageChats     = "triage_chats"
 )
 
 var docTables = map[string]bool{
 	TSubscriptions: true, TAccessRequests: true, TBotOps: true, TBots: true, TPinnedDrafts: true,
 	TT3Threads: true, TUpstreamSources: true, TUpstreamCards: true, TAgentFolders: true,
 	TAccountNotes: true, TChatSets: true, TCardStates: true, TSpoilerGrants: true,
+	TTriageChats: true,
 }
 
 // Table — набор записей V по строковому ключу; V хранится JSON.

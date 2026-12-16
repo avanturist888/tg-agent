@@ -47,7 +47,7 @@ func Run(ctx context.Context, loader func() (*config.Settings, error)) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	done := make(chan struct{}, 8)
+	done := make(chan struct{}, 9)
 	go func() {
 		defer func() { done <- struct{}{} }()
 		_ = srv.Serve(ctx)
@@ -67,6 +67,10 @@ func Run(ctx context.Context, loader func() (*config.Settings, error)) error {
 	go func() {
 		defer func() { done <- struct{}{} }()
 		core.RunSets(ctx, loader) // состав папок и публичных каналов, открытых одним правилом
+	}()
+	go func() {
+		defer func() { done <- struct{}{} }()
+		core.RunTriage(ctx, loader) // лички от незнакомых, на которые владелец не ответил сам
 	}()
 	go func() {
 		defer func() { done <- struct{}{} }()
@@ -114,7 +118,7 @@ func Run(ctx context.Context, loader func() (*config.Settings, error)) error {
 		core.RecoverInterrupted(ctx, s) // у своего бота это делает RunButtons
 	}
 	<-ctx.Done()
-	for range 8 {
+	for range 9 {
 		<-done
 	}
 	_ = audit.Log(s.AuditPath(), "service_stop")

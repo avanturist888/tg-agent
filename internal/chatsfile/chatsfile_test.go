@@ -73,3 +73,18 @@ func TestUpdateAddRemove(t *testing.T) {
 		t.Fatalf("%v %v", err, order)
 	}
 }
+
+// Правка чата не сохраняется, если раздел разбора входящих не читается.
+func TestSaveChecksTriage(t *testing.T) {
+	path := setup(t)
+	bad := sample + "\n[incoming_triage]\ndelay_sec = -1\n"
+	if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Add(Chat{Alias: "new", Peer: int64(5), Read: true}); err == nil {
+		t.Fatal("правка поверх сломанного [incoming_triage] принята")
+	}
+	if got, _ := os.ReadFile(path); string(got) != bad {
+		t.Fatalf("файл изменился:\n%s", got)
+	}
+}

@@ -8,6 +8,7 @@ package core
 // правка, список диалогов.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -106,7 +107,7 @@ func RunMax(ctx context.Context, loader func() (*config.Settings, error)) {
 		}
 		cl := &maxc.Client{Session: sess}
 		cl.OnLogin = func(r *maxc.LoginResult) { maxLoggedIn(ctx, loader, r) }
-		cl.OnEvent = func(ev maxc.Event) { maxOnEvent(loader, ev) }
+		cl.OnEvent = func(ev maxc.Event) { maxOnEvent(ctx, loader, ev) }
 		cl.OnTokenUpdate = func(string) error {
 			err := sess.Save(MaxSessionPath())
 			if err != nil {
@@ -220,7 +221,7 @@ func maxFeed(s *config.Settings, rule config.ChatRule, msgs []maxc.Message) {
 	}
 }
 
-func maxOnEvent(loader func() (*config.Settings, error), ev maxc.Event) {
+func maxOnEvent(ctx context.Context, loader func() (*config.Settings, error), ev maxc.Event) {
 	maxTrack(ev)
 	if ev.Kind != maxc.EventNew && ev.Kind != maxc.EventEdit && ev.Kind != maxc.EventDelete {
 		return
@@ -233,6 +234,9 @@ func maxOnEvent(loader func() (*config.Settings, error), ev maxc.Event) {
 		go maxForwardNotify(s, ev)
 	}
 	rule, ok := maxRule(s, ev.ChatID)
+	if ev.Kind == maxc.EventNew && ev.Message != nil {
+		maxTriage(ctx, s, ev.ChatID, ev.Message, ok)
+	}
 	if !ok || !rule.Read {
 		return // чат не в белом списке — его событий шлюз не касается
 	}
@@ -248,6 +252,106 @@ func maxOnEvent(loader func() (*config.Settings, error), ev maxc.Event) {
 		}
 		noteChange(s, rule.Alias, ids, true)
 	}
+}
+
+// maxTriage — новое сообщение для разбора входящих (ruled — чат в белом
+// списке). Служебные записи («вступил», «сменил название») — не письмо.
+func maxTriage(ctx context.Context, s *config.Settings, chatID int64, m *maxc.Message, ruled bool) {
+	maxRT.Lock()
+	self := maxRT.self
+	maxRT.Unlock()
+	if self == 0 || m.Sender == 0 || chatID == maxc.SavedChat {
+		return
+	}
+	if m.Sender == self {
+		triageOutgoing(s, chatID, int(m.ID))
+		return
+	}
+	if ruled || maxHasAttach(m, "CONTROL") {
+		return
+	}
+	sender := m.Sender
+	triageIncoming(ctx, s, chatID, int(m.ID), func(ctx context.Context) (TriageProbe, error) {
+		return maxTriageProbe(ctx, chatID, sender)
+	})
+}
+
+func maxHasAttach(m *maxc.Message, kind string) bool {
+	return slices.ContainsFunc(m.Attaches, func(a map[string]any) bool { return attachType(a) == kind })
+}
+
+// maxTriageProbe — незнакомый ли человек написал (личка, не контакт, не бот)
+// и что ему писали мы. sender = 0 — неизвестен, взять из истории. Тесты
+// подменяют.
+var maxTriageProbe = func(ctx context.Context, chatID, sender int64) (TriageProbe, error) {
+	maxRT.Lock()
+	ch, self, contacts := maxRT.chats[chatID], maxRT.self, maxRT.contacts
+	maxRT.Unlock()
+	if contacts == nil {
+		return TriageProbe{}, errTriageOffline // контакты приходят со входом
+	}
+	if contacts[sender] {
+		return TriageProbe{}, nil
+	}
+	c, err := maxConn(ctx)
+	if err != nil {
+		return TriageProbe{}, err
+	}
+	if ch.Type == "" { // чат завёлся после входа — его вид знает только сервер
+		chats, err := c.ChatsInfo(ctx, []int64{chatID})
+		if err != nil {
+			return TriageProbe{}, err
+		}
+		if len(chats) == 0 || chats[0].Type == "" {
+			return TriageProbe{}, fmt.Errorf("MAX не вернул сведений о чате %d", chatID)
+		}
+		ch = chats[0]
+	}
+	if ch.Type != "DIALOG" {
+		return TriageProbe{}, nil
+	}
+	hist, err := c.History(ctx, chatID, 0, 100)
+	if err != nil {
+		return TriageProbe{}, err
+	}
+	p, sender, err := maxProbeHistory(hist, self, sender, contacts)
+	if err == nil && p.Eligible {
+		p.Title = maxName(ctx, c, sender)
+	}
+	return p, err
+}
+
+// maxProbeHistory — что видно по истории лички: что писали мы и незнаком ли
+// собеседник. Признака бота шлюз у контакта не знает, но кнопки под
+// сообщением ставят только боты (в том числе бот с кодами входа).
+func maxProbeHistory(hist []maxc.Message, self, sender int64, contacts map[int64]bool) (TriageProbe, int64, error) {
+	if len(hist) == 0 {
+		return TriageProbe{}, sender, errTriageEmpty
+	}
+	var p TriageProbe
+	bot := false
+	for i := range hist {
+		m := &hist[i]
+		if m.Sender == self {
+			p.Outgoing = append(p.Outgoing, m.ID)
+			continue
+		}
+		sender = cmp.Or(sender, m.Sender)
+		bot = bot || maxHasAttach(m, "INLINE_KEYBOARD")
+	}
+	p.Eligible = sender != 0 && !bot && !contacts[sender]
+	return p, sender, nil
+}
+
+// triageProbe — maxTriageProbe перед разбором. Связи нет — не ждать её.
+func (maxNet) triageProbe(ctx context.Context, peerID int64) (TriageProbe, error) {
+	cctx, cancel := context.WithTimeout(ctx, time.Second)
+	_, err := maxConn(cctx)
+	cancel()
+	if err != nil {
+		return TriageProbe{}, errTriageOffline
+	}
+	return maxTriageProbe(ctx, peerID, 0)
 }
 
 // ── чтение ───────────────────────────────────────────────────────────────

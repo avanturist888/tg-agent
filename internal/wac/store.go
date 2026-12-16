@@ -378,6 +378,54 @@ func (s *Store) Resolve(ctx context.Context, id int64) int64 {
 	return id
 }
 
+// ChatIDs — рабочий номер чата id и номера, слитые с ним.
+func (s *Store) ChatIDs(ctx context.Context, id int64) (int64, []int64, error) {
+	id, err := s.resolve(ctx, id)
+	if err != nil {
+		return 0, nil, err
+	}
+	merged, err := s.ids(ctx, `SELECT old FROM merged WHERE into_id = ?`, id)
+	return id, merged, err
+}
+
+// Outgoing — последние сообщения из этого аккаунта в чат (до 100, удалённые
+// тоже), новые первыми.
+func (s *Store) Outgoing(ctx context.Context, chat int64) ([]int64, error) {
+	chat, err := s.resolve(ctx, chat)
+	if err != nil {
+		return nil, err
+	}
+	return s.ids(ctx, `SELECT id FROM messages WHERE chat = ? AND from_me = 1 ORDER BY id DESC LIMIT 100`, chat)
+}
+
+// HasMessages — в чате осталось хоть одно не удалённое сообщение.
+func (s *Store) HasMessages(ctx context.Context, chat int64) (bool, error) {
+	chat, err := s.resolve(ctx, chat)
+	if err != nil {
+		return false, err
+	}
+	var has bool
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE chat = ? AND deleted = 0)`, chat).Scan(&has)
+	return has, err
+}
+
+func (s *Store) ids(ctx context.Context, query string, args ...any) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // SetChatName — название чата (пустое не затирает известное).
 func (s *Store) SetChatName(ctx context.Context, chat int64, name string) {
 	if strings.TrimSpace(name) == "" {

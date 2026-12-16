@@ -138,6 +138,8 @@ UPDATE drafts SET send_attempts = 1 WHERE sender_pid IS NOT NULL;`,
 	// 7: спойлеры, которые владелец открыл агентам кнопкой (TG-58):
 	// «peer:сообщение» → отпечаток спойлеров на момент согласия
 	`CREATE TABLE spoiler_grants (key TEXT PRIMARY KEY, body TEXT NOT NULL CHECK (json_valid(body))) WITHOUT ROWID;`,
+	// 8: диалоги от незнакомых в разборе (TG-60): id чата → состояние
+	`CREATE TABLE triage_chats (key TEXT PRIMARY KEY, body TEXT NOT NULL CHECK (json_valid(body))) WITHOUT ROWID;`,
 }
 
 // Version — версия схемы, которую знает эта сборка.

@@ -23,6 +23,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
@@ -114,6 +115,8 @@ type Client struct {
 	mu        sync.Mutex
 	wa        *whatsmeow.Client
 	connected bool
+	since     time.Time  // с какого времени на связи
+	synced    bool       // пропущенное без связи уже пришло
 	lost      chan error // выход или замена: Run заканчивается
 	names     map[string]string
 }
@@ -254,6 +257,15 @@ func (c *Client) Connected() bool {
 	return c.wa != nil && c.connected
 }
 
+// CaughtUp — связь есть и всё, что пришло без неё, уже в хранилище. Сервер
+// говорит об этом сам (OfflineSyncCompleted); промолчал — верим через две
+// минуты на связи.
+func (c *Client) CaughtUp() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.wa != nil && c.connected && (c.synced || time.Since(c.since) > 2*time.Minute)
+}
+
 // Self — свой JID (номер телефона) без устройства.
 func (c *Client) Self() types.JID {
 	c.mu.Lock()
@@ -284,7 +296,7 @@ func (c *Client) handle(ctx context.Context, evt any) {
 	switch v := evt.(type) {
 	case *events.Connected:
 		c.mu.Lock()
-		c.connected = true
+		c.connected, c.synced, c.since = true, false, time.Now()
 		c.mu.Unlock()
 		c.log("wa_connected")
 	case *events.Disconnected:
@@ -292,6 +304,10 @@ func (c *Client) handle(ctx context.Context, evt any) {
 		c.connected = false
 		c.mu.Unlock()
 		c.log("wa_disconnected")
+	case *events.OfflineSyncCompleted:
+		c.mu.Lock()
+		c.synced = true
+		c.mu.Unlock()
 	case *events.PairSuccess:
 		c.log("wa_paired")
 		if c.Pair != nil && c.Pair.OnPaired != nil {
@@ -658,6 +674,75 @@ func (c *Client) ChatTitle(ctx context.Context, ch Chat) string {
 		}
 	}
 	return ch.JID
+}
+
+// IsPerson — личка с человеком: не бот (Meta AI) и не служебный чат самого
+// WhatsApp.
+func IsPerson(jid string) bool {
+	j, err := types.ParseJID(jid)
+	if err != nil || j.User == "" || j.User == types.PSAJID.User || j.IsBot() {
+		return false
+	}
+	return j.Server == types.DefaultUserServer || j.Server == types.HiddenUserServer
+}
+
+// InContacts — собеседник лички записан в контактах телефона (имя, которым
+// он назвался сам, — не контакт).
+func (c *Client) InContacts(ctx context.Context, ch Chat) (bool, error) {
+	c.mu.Lock()
+	wa := c.wa
+	c.mu.Unlock()
+	if wa == nil {
+		return false, errors.New("нет связи с WhatsApp")
+	}
+	jid, err := parseJID(ch.JID)
+	if err != nil {
+		return false, err
+	}
+	primary, alts := c.identities(ctx, jid)
+	for _, s := range append([]string{primary}, alts...) {
+		j, err := parseJID(s)
+		if err != nil {
+			return false, err
+		}
+		ct, err := wa.Store.Contacts.GetContact(ctx, j)
+		if err != nil {
+			return false, err
+		}
+		if ct.Found && (ct.FullName != "" || ct.FirstName != "") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ArchiveChat — убрать чат в архив или достать из него (видно на всех
+// устройствах; архив снимает и закрепление).
+func (c *Client) ArchiveChat(ctx context.Context, ch Chat, archived bool) error {
+	wa, err := c.WA(ctx)
+	if err != nil {
+		return err
+	}
+	jid, err := parseJID(ch.JID)
+	if err != nil {
+		return err
+	}
+	last, err := c.Store.History(ctx, ch.ID, Query{Limit: 1})
+	if err != nil {
+		return err
+	}
+	return wa.SendAppState(ctx, archivePatch(jid, archived, last))
+}
+
+// archivePatch — правка состояния приложения; последнее сообщение говорит
+// WhatsApp, до какого места чат убран.
+func archivePatch(jid types.JID, archived bool, last []Message) appstate.PatchInfo {
+	if len(last) == 0 {
+		return appstate.BuildArchive(jid, archived, time.Time{}, nil)
+	}
+	m := last[len(last)-1]
+	return appstate.BuildArchive(jid, archived, m.Time, &waCommon.MessageKey{
+		RemoteJID: proto.String(jid.String()), FromMe: proto.Bool(m.FromMe), ID: proto.String(m.WAID)})
 }
 
 // SyncAppState — догрузить состояние приложения (контакты телефона, их

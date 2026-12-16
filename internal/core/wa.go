@@ -256,7 +256,7 @@ func (waNet) run(ctx context.Context, loader func() (*config.Settings, error)) {
 				go waConnected(cctx, cl, loader)
 			}
 		}
-		cl.OnEvent = func(ev wac.Event) { waOnEvent(loader, cl, ev) }
+		cl.OnEvent = func(ev wac.Event) { waOnEvent(cctx, loader, cl, ev) }
 		waRT.Lock()
 		waRT.client = cl
 		waRT.Unlock()
@@ -361,12 +361,15 @@ func saveWAAccountMeta(ctx context.Context, c *wac.Client, pairedPhone string) {
 	}, true)
 }
 
-func waOnEvent(loader func() (*config.Settings, error), c *wac.Client, ev wac.Event) {
+func waOnEvent(ctx context.Context, loader func() (*config.Settings, error), c *wac.Client, ev wac.Event) {
 	s, err := loader()
 	if err != nil {
 		return
 	}
 	rule, ok := waRule(s, ev.Chat.ID)
+	if ev.Kind == wac.EventNew {
+		waTriage(ctx, s, c, ev, ok)
+	}
 	if !ok || !rule.Read {
 		return // чат не в белом списке — его событий шлюз не касается
 	}
@@ -394,6 +397,83 @@ func waOnEvent(loader func() (*config.Settings, error), c *wac.Client, ev wac.Ev
 	case wac.EventDelete:
 		noteChange(s, rule.Alias, ids, true)
 	}
+}
+
+// waTriage — новое сообщение для разбора входящих (ruled — чат в белом списке).
+func waTriage(ctx context.Context, s *config.Settings, c *wac.Client, ev wac.Event, ruled bool) {
+	if !s.Triage.Enabled || len(ev.IDs) == 0 || ev.Chat.Kind != "user" || c.IsSelfChat(ev.Chat) {
+		return
+	}
+	ch, msgID := ev.Chat, int(ev.IDs[len(ev.IDs)-1])
+	if ev.FromMe {
+		triageOutgoing(s, ch.ID, msgID)
+		return
+	}
+	if !ruled {
+		triageIncoming(ctx, s, ch.ID, msgID, func(ctx context.Context) (TriageProbe, error) {
+			return waTriageProbe(ctx, c, ch)
+		})
+	}
+}
+
+// waTriageProbe — незнакомый ли человек написал (не бот, не сам WhatsApp, не
+// из контактов телефона) и что ему писали мы. Тесты подменяют.
+var waTriageProbe = func(ctx context.Context, c *wac.Client, ch wac.Chat) (TriageProbe, error) {
+	if !wac.IsPerson(ch.JID) {
+		return TriageProbe{}, nil
+	}
+	out, err := c.Store.Outgoing(ctx, ch.ID)
+	if err != nil {
+		return TriageProbe{}, err
+	}
+	known, err := c.InContacts(ctx, ch)
+	if err != nil {
+		return TriageProbe{}, err
+	}
+	return TriageProbe{Eligible: !known, Outgoing: out, Title: c.ChatTitle(ctx, ch)}, nil
+}
+
+// waCaughtUp — тесты подменяют: связи у них нет.
+var waCaughtUp = (*wac.Client).CaughtUp
+
+// triageProbe — waTriageProbe перед разбором: истории на сервере нет, поэтому
+// хранилищу верим, только когда пропущенное без связи уже пришло.
+func (waNet) triageProbe(ctx context.Context, peerID int64) (TriageProbe, error) {
+	c, err := waClient()
+	if err != nil || !waCaughtUp(c) {
+		return TriageProbe{}, errTriageOffline
+	}
+	ch, err := c.Store.Chat(ctx, peerID)
+	if err != nil {
+		return TriageProbe{}, err
+	}
+	left, err := c.Store.HasMessages(ctx, ch.ID)
+	if err != nil {
+		return TriageProbe{}, err
+	}
+	if !left {
+		return TriageProbe{}, errTriageEmpty // всё удалили у всех
+	}
+	return waTriageProbe(ctx, c, ch)
+}
+
+func (waNet) chatIDs(ctx context.Context, id int64) (int64, []int64, error) {
+	waRT.Lock()
+	st := waRT.store
+	waRT.Unlock()
+	if st == nil {
+		return id, nil, nil
+	}
+	return st.ChatIDs(ctx, id)
+}
+
+// archiveChat — в архив WhatsApp (виден и на телефоне).
+func (waNet) archiveChat(ctx context.Context, peerID int64) error {
+	c, ch, err := waChat(ctx, config.ChatRule{Alias: triageAlias(peerID), Peer: peerID})
+	if err != nil {
+		return err
+	}
+	return c.ArchiveChat(ctx, ch, true)
 }
 
 func (waNet) catchup(ctx context.Context, s *config.Settings) {

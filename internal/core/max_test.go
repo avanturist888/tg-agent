@@ -37,9 +37,9 @@ func TestMaxFeedsAndChanges(t *testing.T) {
 	ev := func(kind maxc.EventKind, chat int64, m *maxc.Message, ids ...int64) maxc.Event {
 		return maxc.Event{Kind: kind, ChatID: chat, Message: m, MessageIDs: ids}
 	}
-	maxOnEvent(loader, ev(maxc.EventNew, -9, &maxc.Message{ID: 1000, Sender: 5}))
-	maxOnEvent(loader, ev(maxc.EventNew, -9, &maxc.Message{ID: 1001, Sender: 100})) // своё
-	maxOnEvent(loader, ev(maxc.EventNew, -77, &maxc.Message{ID: 5000, Sender: 5}))  // чат не в списке
+	maxOnEvent(context.Background(), loader, ev(maxc.EventNew, -9, &maxc.Message{ID: 1000, Sender: 5}))
+	maxOnEvent(context.Background(), loader, ev(maxc.EventNew, -9, &maxc.Message{ID: 1001, Sender: 100})) // своё
+	maxOnEvent(context.Background(), loader, ev(maxc.EventNew, -77, &maxc.Message{ID: 5000, Sender: 5}))  // чат не в списке
 	if got := FeedLast(s, "team"); got != 1001 {
 		t.Fatalf("лента team: %d", got)
 	}
@@ -50,7 +50,7 @@ func TestMaxFeedsAndChanges(t *testing.T) {
 		t.Fatalf("в ленте %v", got)
 	}
 	// в «Избранном» всё от владельца — и оно будит, как в Telegram
-	maxOnEvent(loader, ev(maxc.EventNew, 0, &maxc.Message{ID: 2000, Sender: 100}))
+	maxOnEvent(context.Background(), loader, ev(maxc.EventNew, 0, &maxc.Message{ID: 2000, Sender: 100}))
 	if FeedLast(s, "saved") != 2000 || isOutgoing("saved", 2000) {
 		t.Fatal("сообщение владельца в Избранном должно будить подписку")
 	}
@@ -60,8 +60,8 @@ func TestMaxFeedsAndChanges(t *testing.T) {
 	if err := editSubs(s, func(m map[string]*subscription) bool { m["sess"] = sub; return true }); err != nil {
 		t.Fatal(err)
 	}
-	maxOnEvent(loader, ev(maxc.EventEdit, -9, &maxc.Message{ID: 1000, Status: "EDITED"}))
-	maxOnEvent(loader, ev(maxc.EventDelete, -9, nil, 1001))
+	maxOnEvent(context.Background(), loader, ev(maxc.EventEdit, -9, &maxc.Message{ID: 1000, Status: "EDITED"}))
+	maxOnEvent(context.Background(), loader, ev(maxc.EventDelete, -9, nil, 1001))
 	subs := loadSubs(s)
 	if got := subs["sess"]; got == nil || len(got.Edited["team"]) != 1 || got.Edited["team"][0] != 1000 ||
 		len(got.Deleted["team"]) != 1 || got.Deleted["team"][0] != 1001 {

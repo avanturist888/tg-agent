@@ -237,8 +237,13 @@ func FeedOnMessage(loader func() (*config.Settings, error)) tgc.OnMessage {
 			return
 		}
 		marked := tgc.MarkedPeerID(peer)
+		ruled := false
 		for _, rule := range s.Rules() {
-			if !rule.Read || ruleMarkedID(rule, c) != marked {
+			if ruleMarkedID(rule, c) != marked {
+				continue
+			}
+			ruled = true
+			if !rule.Read {
 				continue
 			}
 			if out {
@@ -248,7 +253,52 @@ func FeedOnMessage(loader func() (*config.Settings, error)) tgc.OnMessage {
 				_ = audit.Log(s.AuditPath(), "feed_write_failed", "chat", rule.Alias, "error", err.Error())
 			}
 		}
+		if _, dm := peer.(*tg.PeerUser); !dm || marked == c.Peers.SelfID() {
+			return // разбор входящих — только лички
+		}
+		switch {
+		case out:
+			triageOutgoing(s, marked, msgID)
+		case !ruled:
+			triageIncoming(ctx, s, marked, msgID, func(ctx context.Context) (TriageProbe, error) {
+				return tgTriageProbe(ctx, c, marked)
+			})
+		}
 	}
+}
+
+// tgServiceUser — служебный чат Telegram: сюда приходят коды входа.
+const tgServiceUser = 777000
+
+// tgTriageProbe — незнакомый ли человек написал (не бот, не поддержка, не
+// контакт) и что ему писали мы.
+func tgTriageProbe(ctx context.Context, c *tgc.Conn, peerID int64) (TriageProbe, error) {
+	if peerID == tgServiceUser {
+		return TriageProbe{}, nil
+	}
+	t, err := c.Resolve(ctx, config.ChatRule{Peer: peerID})
+	if err != nil {
+		return TriageProbe{}, err
+	}
+	b, err := c.History(ctx, t, 100, 0, 0, "", 0)
+	if err != nil {
+		return TriageProbe{}, err
+	}
+	u := b.Users[peerID]
+	if u == nil {
+		if len(b.Messages) == 0 {
+			return TriageProbe{}, errTriageEmpty
+		}
+		return TriageProbe{}, fmt.Errorf("Telegram не вернул сведений о собеседнике %d", peerID)
+	}
+	p := TriageProbe{Title: strings.TrimSpace(u.FirstName + " " + u.LastName), Username: u.Username,
+		Eligible: !(u.Self || u.Bot || u.Support || u.Deleted || u.Contact || u.MutualContact)}
+	for _, m := range b.Messages {
+		if o, ok := m.(interface{ GetOut() bool }); ok && o.GetOut() {
+			p.Outgoing = append(p.Outgoing, int64(m.GetID()))
+		}
+	}
+	return p, nil
 }
 
 // FeedOnScheduledSent — отложенные сообщения ушли: черновикам sent с id из

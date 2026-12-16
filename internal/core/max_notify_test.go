@@ -73,7 +73,7 @@ func TestMaxForwardNotifyDialogAndHTML(t *testing.T) {
 	s, getSent, ch := maxNotifyTestEnv(t, "on")
 	// 700 («Коды подтверждения») НЕ в белом списке s.Chats — всё равно пересылается через maxOnEvent
 	loader := func() (*config.Settings, error) { return s, nil }
-	maxOnEvent(loader, maxc.Event{
+	maxOnEvent(context.Background(), loader, maxc.Event{
 		Kind:   maxc.EventNew,
 		ChatID: 700,
 		Message: &maxc.Message{
