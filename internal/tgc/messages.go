@@ -621,8 +621,8 @@ func (c *Conn) SerializeWithSpoilers(m tg.MessageClass, b *Batch, allow SpoilerA
 		return c.serialize(m, b, false)
 	}
 	out := c.serialize(hideSpoilers(v), b, true)
-	if masked, _, hidden := MaskTextSpoilers(v.Message, v.Entities); hidden {
-		out.Set("text", masked)
+	if masked, ranges, kept := maskSpoilers(v.Message, v.Entities, SpoilerMask); len(ranges) > 0 {
+		out.Set("text", applyTextURLs(masked, kept))
 	}
 	if media {
 		out.Set("media_spoiler", true)
@@ -657,7 +657,7 @@ func (c *Conn) serialize(m tg.MessageClass, b *Batch, hide bool) *omap.Map {
 		return out
 	case *tg.Message:
 		sid, kind := senderOf(m, v.PeerID, v.FromID, v.Out, self)
-		out := omap.New().Set("id", v.ID).Set("date", isoTime(v.Date)).Set("from", c.personOrStub(sid, kind, v.FromID, v.PeerID, b)).Set("text", v.Message)
+		out := omap.New().Set("id", v.ID).Set("date", isoTime(v.Date)).Set("from", c.personOrStub(sid, kind, v.FromID, v.PeerID, b)).Set("text", applyTextURLs(v.Message, v.Entities))
 		if rich, ok := v.GetRichMessage(); ok && v.Message == "" {
 			// у rich-сообщения message пустой — текст собираем из блоков
 			if hide {
