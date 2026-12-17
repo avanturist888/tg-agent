@@ -307,10 +307,15 @@ func topicLabel(d *outbox.Draft) string {
 }
 
 // CardMarkdown — карточка: шапка, разделитель, сам текст, отрисованный так, как уйдёт.
-func CardMarkdown(d *outbox.Draft, title, note, status string) string {
+// Необязательный chatURL делает название чата кликабельной ссылкой на диалог/чат.
+func CardMarkdown(d *outbox.Draft, title, note, status string, chatURL ...string) string {
+	chatTitle := "**" + MDEscape(title) + "**"
+	if len(chatURL) > 0 && chatURL[0] != "" {
+		chatTitle = fmt.Sprintf("**[%s](%s)**", MDEscape(title), chatURL[0])
+	}
 	head := []string{
 		"🤖 **" + heading(d) + "**",
-		fmt.Sprintf("Чат: **%s** (`%s`)", MDEscape(title), d.Chat),
+		fmt.Sprintf("Чат: %s (`%s`)", chatTitle, d.Chat),
 	}
 	if d.Leave != nil {
 		head[1] = "Где: **" + MDEscape(title) + "**"
@@ -472,10 +477,15 @@ func quoteMD(text string) string {
 }
 
 // CardHTML — запасная карточка на старом HTML, если rich markdown не прошёл.
-func CardHTML(d *outbox.Draft, title, note, status string) string {
+// Необязательный chatURL делает название чата кликабельной ссылкой на диалог/чат.
+func CardHTML(d *outbox.Draft, title, note, status string, chatURL ...string) string {
+	chatTitle := "<b>" + html.EscapeString(title) + "</b>"
+	if len(chatURL) > 0 && chatURL[0] != "" {
+		chatTitle = fmt.Sprintf(`<b><a href="%s">%s</a></b>`, html.EscapeString(chatURL[0]), html.EscapeString(title))
+	}
 	head := []string{
 		"🤖 <b>" + heading(d) + "</b>",
-		fmt.Sprintf("Чат: <b>%s</b> (<code>%s</code>)", html.EscapeString(title), html.EscapeString(d.Chat)),
+		fmt.Sprintf("Чат: %s (<code>%s</code>)", chatTitle, html.EscapeString(d.Chat)),
 	}
 	if d.Leave != nil {
 		head[1] = "Где: <b>" + html.EscapeString(title) + "</b>"
@@ -664,21 +674,32 @@ func SendDraftCard(ctx context.Context, s *config.Settings, d *outbox.Draft, tit
 	var msg struct {
 		MessageID int64 `json:"message_id"`
 	}
+	chatURL := ChatURL(s, d)
 	err := Call(ctx, s, "sendRichMessage", map[string]any{
 		"chat_id":      s.ApprovalChatID,
 		"reply_markup": Keyboard(s, d),
-		"rich_message": map[string]string{"markdown": CardMarkdown(d, title, note, status)},
+		"rich_message": map[string]string{"markdown": CardMarkdown(d, title, note, status, chatURL)},
 	}, &msg)
 	if err != nil {
-		// markdown агента мог не пройти разбор — карточку всё равно показываем
+		// markdown агента или ссылка на чат (например tg://user?id=…) могли не
+		// пройти разбор Bot API — карточку всё равно показываем
 		_ = audit.Log(s.AuditPath(), "card_rich_failed", "draft_id", d.ID, "error", err.Error())
 		err = Call(ctx, s, "sendMessage", map[string]any{
 			"chat_id":                  s.ApprovalChatID,
 			"reply_markup":             Keyboard(s, d),
-			"text":                     CardHTML(d, title, note, status),
+			"text":                     CardHTML(d, title, note, status, chatURL),
 			"parse_mode":               "HTML",
 			"disable_web_page_preview": true,
 		}, &msg)
+		if err != nil && chatURL != "" {
+			err = Call(ctx, s, "sendMessage", map[string]any{
+				"chat_id":                  s.ApprovalChatID,
+				"reply_markup":             Keyboard(s, d),
+				"text":                     CardHTML(d, title, note, status),
+				"parse_mode":               "HTML",
+				"disable_web_page_preview": true,
+			}, &msg)
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -694,16 +715,28 @@ func FinishCard(ctx context.Context, s *config.Settings, messageID int64, d *out
 	base := func() map[string]any {
 		return map[string]any{"chat_id": s.ApprovalChatID, "message_id": messageID}
 	}
+	chatURL := ChatURL(s, d)
 	rich := base()
-	rich["rich_message"] = map[string]string{"markdown": CardMarkdown(d, title, note, status)}
+	rich["rich_message"] = map[string]string{"markdown": CardMarkdown(d, title, note, status, chatURL)}
 	plain := base()
-	plain["text"] = truncate(CardHTML(d, title, note, status), 4000)
+	plain["text"] = truncate(CardHTML(d, title, note, status, chatURL), 4000)
 	plain["parse_mode"] = "HTML"
 	plain["disable_web_page_preview"] = true
-	for _, a := range []struct {
+	attempts := []struct {
 		kind    string
 		payload map[string]any
-	}{{"rich", rich}, {"html", plain}} {
+	}{{"rich", rich}, {"html", plain}}
+	if chatURL != "" {
+		plainNoLink := base()
+		plainNoLink["text"] = truncate(CardHTML(d, title, note, status), 4000)
+		plainNoLink["parse_mode"] = "HTML"
+		plainNoLink["disable_web_page_preview"] = true
+		attempts = append(attempts, struct {
+			kind    string
+			payload map[string]any
+		}{"html_nolink", plainNoLink})
+	}
+	for _, a := range attempts {
 		err := Call(ctx, s, "editMessageText", a.payload, nil)
 		if err == nil || strings.Contains(err.Error(), "message is not modified") {
 			return true
@@ -790,21 +823,33 @@ func RefreshCard(ctx context.Context, s *config.Settings, messageID int64, d *ou
 	if d.Status == outbox.Scheduled {
 		status = ScheduledStatus(d)
 	}
+	chatURL := ChatURL(s, d)
 	err := Call(ctx, s, "editMessageText", map[string]any{
 		"chat_id":      s.ApprovalChatID,
 		"message_id":   messageID,
-		"rich_message": map[string]string{"markdown": CardMarkdown(d, title, note, status)},
+		"rich_message": map[string]string{"markdown": CardMarkdown(d, title, note, status, chatURL)},
 		"reply_markup": Keyboard(s, d),
 	}, nil)
 	if err == nil {
 		return nil
 	}
-	return Call(ctx, s, "editMessageText", map[string]any{
+	err = Call(ctx, s, "editMessageText", map[string]any{
 		"chat_id":                  s.ApprovalChatID,
 		"message_id":               messageID,
-		"text":                     truncate(CardHTML(d, title, note, status), 4000),
+		"text":                     truncate(CardHTML(d, title, note, status, chatURL), 4000),
 		"parse_mode":               "HTML",
 		"disable_web_page_preview": true,
 		"reply_markup":             Keyboard(s, d),
 	}, nil)
+	if err != nil && chatURL != "" {
+		return Call(ctx, s, "editMessageText", map[string]any{
+			"chat_id":                  s.ApprovalChatID,
+			"message_id":               messageID,
+			"text":                     truncate(CardHTML(d, title, note, status), 4000),
+			"parse_mode":               "HTML",
+			"disable_web_page_preview": true,
+			"reply_markup":             Keyboard(s, d),
+		}, nil)
+	}
+	return err
 }
