@@ -695,7 +695,7 @@ func toInt(v any) int {
 }
 
 // DownloadFile — вложение из разрешённого чата в data/downloads/<alias>/.
-func DownloadFile(ctx context.Context, s *config.Settings, chat string, messageID int) (*omap.Map, error) {
+func DownloadFile(ctx context.Context, s *config.Settings, chat string, messageID, index int) (*omap.Map, error) {
 	if s.Agent != nil {
 		return nil, &Bad{Msg: remoteNoDownload}
 	}
@@ -704,7 +704,10 @@ func DownloadFile(ctx context.Context, s *config.Settings, chat string, messageI
 		return nil, err
 	}
 	if n := netOf(s); n != nil {
-		return n.downloadFile(ctx, s, rule, int64(messageID))
+		return n.downloadFile(ctx, s, rule, int64(messageID), index)
+	}
+	if index != 0 {
+		return nil, &Bad{Msg: "В Telegram у сообщения одно вложение (index=0); альбом — отдельные сообщения с одним grouped_id."}
 	}
 	var got *tgc.Downloaded
 	err = tgc.Run(ctx, s, tgc.Opts{}, func(ctx context.Context, c *tgc.Conn) error {
@@ -810,13 +813,16 @@ func React(ctx context.Context, s *config.Settings, chat string, messageID int, 
 }
 
 // ViewMedia — изображение из разрешённого чата, для показа модели.
-func ViewMedia(ctx context.Context, s *config.Settings, chat string, messageID int) (*omap.Map, *tgc.Image, error) {
+func ViewMedia(ctx context.Context, s *config.Settings, chat string, messageID, index int) (*omap.Map, *tgc.Image, error) {
 	rule, isPublic, err := readableOrPublic(s, chat)
 	if err != nil {
 		return nil, nil, err
 	}
 	if n := netOf(s); n != nil {
-		return n.viewMedia(ctx, s, rule, int64(messageID))
+		return n.viewMedia(ctx, s, rule, int64(messageID), index)
+	}
+	if index != 0 {
+		return nil, nil, &Bad{Msg: "В Telegram у сообщения одно вложение (index=0); альбом — отдельные сообщения с одним grouped_id."}
 	}
 	var img *tgc.Image
 	err = tgc.Run(ctx, s, tgc.Opts{}, func(ctx context.Context, c *tgc.Conn) error {

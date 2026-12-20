@@ -8,6 +8,7 @@ package chatsfile
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -17,13 +18,14 @@ import (
 
 // Chat — запись белого списка для правки.
 type Chat struct {
-	Alias string
-	Peer  any // int64 или string
-	Title string
-	Read  bool
-	Send  bool
-	Auto  bool
-	Note  string
+	Alias    string
+	Peer     any // int64 или string
+	Title    string
+	Read     bool
+	Send     bool
+	Auto     bool
+	Projects []string
+	Note     string
 }
 
 func quote(s string) string { return strconv.Quote(s) }
@@ -60,6 +62,18 @@ func Block(c Chat) string {
 		quote(c.Alias), peerValue(c.Peer), quote(title), boolStr(c.Read), boolStr(c.Send))
 	if c.Send && c.Auto {
 		b += "auto_send = true\n"
+	}
+	if len(c.Projects) > 0 {
+		quoted := make([]string, 0, len(c.Projects))
+		for _, p := range c.Projects {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				quoted = append(quoted, quote(filepath.ToSlash(p)))
+			}
+		}
+		if len(quoted) > 0 {
+			b += "projects = [" + strings.Join(quoted, ", ") + "]\n"
+		}
 	}
 	if c.Note != "" {
 		b += "note = " + quote(c.Note) + "\n"

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"html"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -153,9 +154,10 @@ func FolderChats(ctx context.Context, s *config.Settings, folder string) (*omap.
 	if err != nil {
 		return nil, err
 	}
+	callerProj := CallerProject(ctx)
 	pending := map[int64]string{}
 	for _, r := range loadAccess(s) {
-		if r.Status == accessPending && r.Scope == "" {
+		if r.Status == accessPending && r.Scope == "" && (r.Project == "" || config.SameProject(r.Project, callerProj)) {
 			pending[r.Peer] = r.ID
 		}
 	}
@@ -212,6 +214,7 @@ type accessRequest struct {
 	Username string      `json:"username,omitempty"`
 	Read     bool        `json:"read"`
 	Send     bool        `json:"send"`
+	Project  string      `json:"project,omitempty"` // если задан — открыть чат только этому проекту (projects = [Project])
 	Reason   string      `json:"reason"`
 	Status   string      `json:"status"`
 	Alias    string      `json:"alias,omitempty"` // какой alias у чата сейчас / стал после согласия
@@ -287,8 +290,15 @@ func rights(read, send bool) string {
 	}
 }
 
+func sameAccessProject(a, b string) bool {
+	if a == "" && b == "" {
+		return true
+	}
+	return config.SameProject(a, b)
+}
+
 // RequestAccess — tg_request_access: карточка владельцу в бот.
-func RequestAccess(ctx context.Context, s *config.Settings, chatID int64, read, send bool, reason string) (*omap.Map, error) {
+func RequestAccess(ctx context.Context, s *config.Settings, chatID int64, read, send bool, reason string, projectOnly bool) (*omap.Map, error) {
 	if err := onlyLocal(s); err != nil {
 		return nil, err
 	}
@@ -298,6 +308,13 @@ func RequestAccess(ctx context.Context, s *config.Settings, chatID int64, read, 
 	}
 	if chatID == 0 && !s.IsMAX() { // в MAX 0 — «Избранное»
 		return nil, &Bad{Msg: "chat_id — id чата из tg_folder_chats."}
+	}
+	var project string
+	if projectOnly {
+		project = filepath.ToSlash(strings.TrimSpace(CallerProject(ctx)))
+		if project == "" {
+			return nil, &Bad{Msg: "project_only: не удалось определить текущий проект сессии T3."}
+		}
 	}
 	if !read && !send {
 		read = true
@@ -350,13 +367,22 @@ func RequestAccess(ctx context.Context, s *config.Settings, chatID int64, read, 
 		return nil, err
 	}
 	out := omap.New().Set("chat_id", chatID).Set("title", info.Title)
+	if project != "" && existing != nil {
+		sameOnly := existing.Via == "" && len(existing.Projects) == 1 && config.SameProject(existing.Projects[0], project)
+		if !sameOnly {
+			return nil, &Bad{Msg: fmt.Sprintf("Чат уже есть в белом списке (alias %q) с другим охватом проектов — измените его в config/chats.toml вручную.", existing.Alias)}
+		}
+	}
 	if existing != nil && (existing.Read || !read) && (existing.Send || !send) {
 		return out.Set("status", "already_allowed").Set("alias", s.Ref(existing.Alias)).
 			Set("can_read", existing.Read).Set("can_send", existing.Send), nil
 	}
+	if existing != nil && len(existing.Projects) > 0 && project == "" {
+		return nil, &Bad{Msg: fmt.Sprintf("Чат '%s' закреплён за проектом — для расширения прав передай project_only=true или измени config/chats.toml вручную.", existing.Alias)}
+	}
 	// такой же запрос ещё ждёт кнопки — вторую карточку не шлём
 	for _, r := range loadAccess(s) {
-		if r.Status == accessPending && r.Scope == "" && r.Peer == chatID && (r.Read || !read) && (r.Send || !send) {
+		if r.Status == accessPending && r.Scope == "" && r.Peer == chatID && sameAccessProject(r.Project, project) && (r.Read || !read) && (r.Send || !send) {
 			if _, err := adoptOrphan(ctx, s, r.ID); err != nil { // карточка того запроса не ушла — отправить
 				return nil, err
 			}
@@ -365,7 +391,7 @@ func RequestAccess(ctx context.Context, s *config.Settings, chatID int64, read, 
 		}
 	}
 	req := &accessRequest{ID: outbox.NewID(), Peer: chatID, Title: info.Title, Kind: info.Kind, Username: info.Username,
-		Read: read, Send: send, Reason: reason, Status: accessPending, Agent: agentFrom(ctx), Created: time.Now()}
+		Read: read, Send: send, Project: project, Reason: reason, Status: accessPending, Agent: agentFrom(ctx), Created: time.Now()}
 	if existing != nil {
 		req.Alias = existing.Alias
 	}
@@ -374,8 +400,11 @@ func RequestAccess(ctx context.Context, s *config.Settings, chatID int64, read, 
 		return nil, err
 	}
 	logEvent(s, "access_requested", "request_id", req.ID, "chat_id", chatID, "title", info.Title,
-		"read", read, "send", send, "reason", reason)
+		"read", read, "send", send, "project", project, "reason", reason)
 	out.Set("request_id", req.ID).Set("status", accessPending).Set("asked", rights(read, send))
+	if project != "" {
+		out.Set("project_only", true).Set("project", project)
+	}
 	if !sent {
 		return out.Set("next_step", cardPendingStep), nil
 	}
@@ -409,6 +438,9 @@ func accessCardMarkdown(r *accessRequest, existing *config.ChatRule, status stri
 	}
 	fmt.Fprintf(&b, "**Чат:** %s\n", chat)
 	fmt.Fprintf(&b, "**Просит:** %s\n", rights(r.Read, r.Send))
+	if r.Project != "" {
+		fmt.Fprintf(&b, "**Доступ:** только проекту `%s`\n", filepath.ToSlash(r.Project))
+	}
 	if existing != nil {
 		fmt.Fprintf(&b, "**Сейчас:** %s (`%s`)\n", rights(existing.Read, existing.Send), existing.Alias)
 	}
@@ -703,11 +735,22 @@ func handleAccessCallback(ctx context.Context, s *config.Settings, q *bot.Callba
 		}
 		alias, err := grantAccess(fresh, r, read, send, auto)
 		if err != nil {
+			var st *staleRequest
+			if errors.As(err, &st) {
+				r.Status, r.Outcome = accessStale, st.msg
+				status = "⌛ **Не выполнено:** " + bot.MDEscape(st.msg)
+				reply = "Ничего не менял: " + st.msg
+				break
+			}
 			return grantFailed(ctx, s, q, id, err)
 		}
 		r.Status, r.Alias, r.CanRead, r.CanSend, r.CanAuto = accessGranted, alias, read, send, auto
 		status = fmt.Sprintf("✅ **Разрешено:** %s, alias `%s`", grantedRights(r), alias)
 		reply = "Чат открыт агентам."
+		if r.Project != "" {
+			status += fmt.Sprintf(", только проект `%s`", filepath.ToSlash(r.Project))
+			reply = "Чат открыт проекту."
+		}
 	default:
 		r.Status = accessDenied
 		status = "✋ **Отказано** — белый список не менялся."
@@ -837,9 +880,16 @@ func grantedRights(r *accessRequest) string {
 // grantAccess — дописать чат в белый список (или расширить права). Возвращает alias.
 func grantAccess(s *config.Settings, r *accessRequest, read, send, auto bool) (string, error) {
 	for _, rule := range s.Rules() {
-		if len(rule.Projects) > 0 && (rulePeerID(rule) == r.Peer ||
-			(r.Username != "" && strings.EqualFold(strings.TrimPrefix(rule.PeerString(), "@"), strings.TrimPrefix(r.Username, "@")))) {
-			return "", denied("Чат '%s' закреплён за проектом — измените его в config/chats.toml вручную.", rule.Alias)
+		samePeer := rulePeerID(rule) == r.Peer ||
+			(r.Username != "" && strings.EqualFold(strings.TrimPrefix(rule.PeerString(), "@"), strings.TrimPrefix(r.Username, "@")))
+		if len(rule.Projects) > 0 && samePeer {
+			if r.Project != "" && rule.Via == "" && len(rule.Projects) == 1 && config.SameProject(rule.Projects[0], r.Project) {
+				return rule.Alias, chatsfile.Update(rule.Alias, rule.Read || read, rule.Send || send, rule.AutoSend() || auto, nil, nil)
+			}
+			return "", &staleRequest{msg: fmt.Sprintf("чат '%s' закреплён за проектом — измените его в config/chats.toml вручную", rule.Alias)}
+		}
+		if samePeer && r.Project != "" {
+			return "", &staleRequest{msg: fmt.Sprintf("чат '%s' уже открыт в config/chats.toml без ограничения по проекту — измените его вручную", rule.Alias)}
 		}
 		if rulePeerID(rule) == r.Peer && rule.Via != "" {
 			// чат открыт через группу — свои права ему даёт отдельный [[chat]]
@@ -854,7 +904,11 @@ func grantAccess(s *config.Settings, r *accessRequest, read, send, auto bool) (s
 	}
 	alias := uniqueAlias(s, slug(r.Title, r.Kind))
 	note := fmt.Sprintf("Открыт по запросу агента %s: %s", time.Now().Format("02.01.2006"), r.Reason)
-	return alias, chatsfile.Add(chatsfile.Chat{Alias: alias, Peer: r.Peer, Title: r.Title, Read: read, Send: send, Auto: send && auto, Note: note})
+	var projects []string
+	if r.Project != "" {
+		projects = []string{filepath.ToSlash(r.Project)}
+	}
+	return alias, chatsfile.Add(chatsfile.Chat{Alias: alias, Peer: r.Peer, Title: r.Title, Read: read, Send: send, Auto: send && auto, Projects: projects, Note: note})
 }
 
 // rulePeerID — id чата из правила без обращения к Telegram (0 — задан не числом).
@@ -915,6 +969,8 @@ var tellAgentAccess = func(ctx context.Context, r *accessRequest) bool {
 	} else if r.Status == accessGranted {
 		text = fmt.Sprintf("tg-agent: владелец открыл чат «%s» (запрос %s): alias %q, %s. "+
 			"Обращайся к нему по alias, правила — в tg_list_chats.", r.Title, r.ID, s.Ref(r.Alias), grantedRights(r))
+	} else if r.Status == accessStale {
+		text = fmt.Sprintf("tg-agent: запрос %s по чату «%s» закрыт без изменений: %s.", r.ID, r.Title, r.Outcome)
 	}
 	via, err := sendAgentNotice(ctx, s, *r.Agent, text)
 	if err != nil && via != "t3" && r.Agent.Session != "" {
@@ -928,7 +984,7 @@ func WaitAccess(ctx context.Context, s *config.Settings, id string, timeoutSec i
 	if err := onlyLocal(s); err != nil {
 		return nil, err
 	}
-	if r := loadAccess(s)[id]; r == nil || r.Scope == scopeTriage {
+	if r := loadAccess(s)[id]; r == nil || r.Scope == scopeTriage || (r.Project != "" && !config.SameProject(r.Project, CallerProject(ctx))) {
 		return nil, &NotFound{Msg: "Запроса " + id + " нет."}
 	}
 	limit := s.ApprovalTimeoutSec
@@ -965,8 +1021,13 @@ func WaitAccess(ctx context.Context, s *config.Settings, id string, timeoutSec i
 	case accessGranted:
 		out.Set("alias", s.Ref(r.Alias)).Set("can_read", r.CanRead).Set("can_send", r.CanSend).Set("auto_send", r.CanAuto).
 			Set("hint", "Чат в белом списке — обращайся к нему по alias.")
+		if r.Project != "" {
+			out.Set("project_only", true).Set("project", filepath.ToSlash(r.Project))
+		}
 	case accessDenied:
 		out.Set("hint", "Владелец отказал. Не проси снова без его новой просьбы.")
+	case accessStale:
+		out.Set("hint", "Запрос закрыт без изменений: "+r.Outcome)
 	default:
 		out.Set("status", "waiting").Set("hint", "Владелец ещё не нажал кнопку. Это не отказ: решение придёт уведомлением; займись другим.")
 	}

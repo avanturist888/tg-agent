@@ -23,8 +23,8 @@ type network interface {
 	deliver(ctx context.Context, s *config.Settings, rule config.ChatRule, d *outbox.Draft) (*omap.Map, error)
 	editOld(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64) (string, error)
 	chatStatus(ctx context.Context, s *config.Settings) (map[string]*omap.Map, error)
-	downloadFile(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64) (*omap.Map, error)
-	viewMedia(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64) (*omap.Map, *tgc.Image, error)
+	downloadFile(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64, index int) (*omap.Map, error)
+	viewMedia(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64, index int) (*omap.Map, *tgc.Image, error)
 	react(ctx context.Context, rule config.ChatRule, messageID int64, emoji string) ([]*omap.Map, error)
 	transcribe(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64, engine string) (*omap.Map, error)
 	listFolders(ctx context.Context, s *config.Settings) (*omap.Map, error)
@@ -130,11 +130,11 @@ func (maxNet) editOld(ctx context.Context, s *config.Settings, rule config.ChatR
 func (maxNet) chatStatus(ctx context.Context, s *config.Settings) (map[string]*omap.Map, error) {
 	return maxChatStatus(ctx, s)
 }
-func (maxNet) downloadFile(ctx context.Context, s *config.Settings, rule config.ChatRule, id int64) (*omap.Map, error) {
-	return maxDownloadFile(ctx, s, rule, id)
+func (maxNet) downloadFile(ctx context.Context, s *config.Settings, rule config.ChatRule, id int64, index int) (*omap.Map, error) {
+	return maxDownloadFile(ctx, s, rule, id, index)
 }
-func (maxNet) viewMedia(ctx context.Context, s *config.Settings, rule config.ChatRule, id int64) (*omap.Map, *tgc.Image, error) {
-	return maxViewMedia(ctx, s, rule, id)
+func (maxNet) viewMedia(ctx context.Context, s *config.Settings, rule config.ChatRule, id int64, index int) (*omap.Map, *tgc.Image, error) {
+	return maxViewMedia(ctx, s, rule, id, index)
 }
 func (maxNet) react(ctx context.Context, rule config.ChatRule, id int64, emoji string) ([]*omap.Map, error) {
 	return maxReact(ctx, rule, id, emoji)

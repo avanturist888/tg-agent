@@ -144,9 +144,10 @@ func maxFolderChats(ctx context.Context, s *config.Settings, folder string) (*om
 			known[cid] = r
 		}
 	}
+	callerProj := CallerProject(ctx)
 	pending := map[int64]string{}
 	for _, r := range loadAccess(s) {
-		if r.Status == accessPending {
+		if r.Status == accessPending && r.Scope == "" && (r.Project == "" || config.SameProject(r.Project, callerProj)) {
 			pending[r.Peer] = r.ID
 		}
 	}
@@ -252,16 +253,39 @@ func maxReact(ctx context.Context, rule config.ChatRule, messageID int64, emoji 
 
 // ── вложения ─────────────────────────────────────────────────────────────
 
-// maxMedia — главное вложение сообщения (не клавиатура и не служебное).
-func maxMedia(m *maxc.Message) maxc.Attach {
+// maxMediaList — все медиа-вложения сообщения (кроме клавиатуры и служебных).
+func maxMediaList(m *maxc.Message) []maxc.Attach {
+	if m == nil {
+		return nil
+	}
+	var out []maxc.Attach
 	for _, a := range m.Attaches {
 		switch typ, _ := a["_type"].(string); typ {
 		case "", "INLINE_KEYBOARD", "CONTROL":
 		default:
-			return a
+			out = append(out, a)
 		}
 	}
+	return out
+}
+
+// maxMedia — главное (первое) вложение сообщения.
+func maxMedia(m *maxc.Message) maxc.Attach {
+	if list := maxMediaList(m); len(list) > 0 {
+		return list[0]
+	}
 	return nil
+}
+
+func maxMediaAt(m *maxc.Message, index int) (maxc.Attach, int, error) {
+	list := maxMediaList(m)
+	if len(list) == 0 {
+		return nil, 0, &Bad{Msg: fmt.Sprintf("В сообщении %d нет вложения.", m.ID)}
+	}
+	if index < 0 || index >= len(list) {
+		return nil, len(list), &Bad{Msg: fmt.Sprintf("В сообщении %d вложений: %d (допустим index от 0 до %d).", m.ID, len(list), len(list)-1)}
+	}
+	return list[index], len(list), nil
 }
 
 func attachType(a maxc.Attach) string { s, _ := a["_type"].(string); return s }
@@ -355,11 +379,17 @@ func urlPath(raw string) string {
 	return raw
 }
 
-// maxDownload — вложение сообщения в dir (уже скачанное — не качаем снова).
+// maxDownload — первое вложение сообщения в dir (уже скачанное — не качаем снова).
 func maxDownload(ctx context.Context, c *maxc.Conn, chatID int64, m *maxc.Message, dir string, limit int64) (*tgc.Downloaded, error) {
-	a := maxMedia(m)
-	if a == nil {
-		return nil, &Bad{Msg: fmt.Sprintf("В сообщении %d нет вложения.", m.ID)}
+	got, _, err := maxDownloadAt(ctx, c, chatID, m, 0, dir, limit)
+	return got, err
+}
+
+// maxDownloadAt — вложение index сообщения в dir (уже скачанное — не качаем снова).
+func maxDownloadAt(ctx context.Context, c *maxc.Conn, chatID int64, m *maxc.Message, index int, dir string, limit int64) (*tgc.Downloaded, int, error) {
+	a, count, err := maxMediaAt(m, index)
+	if err != nil {
+		return nil, 0, err
 	}
 	got := &tgc.Downloaded{}
 	if d := attachInt(a, "duration"); d > 0 {
@@ -367,30 +397,34 @@ func maxDownload(ctx context.Context, c *maxc.Conn, chatID int64, m *maxc.Messag
 		got.Duration = &sec
 	}
 	if size := attachInt(a, "size"); limit > 0 && size > limit {
-		return nil, &Bad{Msg: fmt.Sprintf("Файл %d МБ больше предела скачивания (%d МБ).", size>>20, limit>>20)}
+		return nil, 0, &Bad{Msg: fmt.Sprintf("Файл %d МБ больше предела скачивания (%d МБ).", size>>20, limit>>20)}
 	}
 	src, name, err := maxMediaURL(ctx, c, chatID, m, a)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if src == "" {
-		return nil, &Bad{Msg: "MAX не дал адреса для скачивания этого вложения."}
+		return nil, 0, &Bad{Msg: "MAX не дал адреса для скачивания этого вложения."}
 	}
 	name = safeName(name)
-	got.Name, got.Path = name, filepath.Join(dir, strconv.FormatInt(m.ID, 10)+"-"+name)
+	prefix := strconv.FormatInt(m.ID, 10) + "-"
+	if index > 0 {
+		prefix = fmt.Sprintf("%d.%d-", m.ID, index)
+	}
+	got.Name, got.Path = name, filepath.Join(dir, prefix+name)
 	if st, err := os.Stat(got.Path); err == nil && st.Size() > 0 {
 		got.Size, got.Cached = st.Size(), true
 	} else {
 		n, err := maxc.Download(ctx, src, got.Path, limit, c.Agent())
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		got.Size = n
 	}
 	if head, err := readHead(got.Path, 512); err == nil {
 		got.MIME = http.DetectContentType(head)
 	}
-	return got, nil
+	return got, count, nil
 }
 
 func readHead(p string, n int) ([]byte, error) {
@@ -420,27 +454,34 @@ func safeName(name string) string {
 	}, name)
 }
 
-func maxDownloadFile(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64) (*omap.Map, error) {
+func maxDownloadFile(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64, index int) (*omap.Map, error) {
 	c, chatID, m, err := maxMessage(ctx, rule, messageID)
 	if err != nil {
 		return nil, err
 	}
-	got, err := maxDownload(ctx, c, chatID, m, filepath.Join(s.DownloadsDir(), rule.Alias), int64(s.MaxDownloadMB)*1024*1024)
+	got, count, err := maxDownloadAt(ctx, c, chatID, m, index, filepath.Join(s.DownloadsDir(), rule.Alias), int64(s.MaxDownloadMB)*1024*1024)
 	if err != nil {
 		return nil, err
 	}
-	logEvent(s, "download", "chat", rule.Alias, "message_id", m.ID, "name", got.Name, "size", got.Size)
-	return omap.New().Set("chat", s.Ref(rule.Alias)).Set("message_id", m.ID).Set("path", got.Path).
+	logEvent(s, "download", "chat", rule.Alias, "message_id", m.ID, "index", index, "name", got.Name, "size", got.Size)
+	out := omap.New().Set("chat", s.Ref(rule.Alias)).Set("message_id", m.ID).Set("path", got.Path).
 		Set("name", got.Name).Set("mime_type", got.MIME).Set("size", got.Size).Set("duration", durVal(got.Duration)).
-		Set("cached", got.Cached), nil
+		Set("cached", got.Cached)
+	if count > 1 {
+		out.Set("index", index).Set("media_count", count)
+	}
+	return out, nil
 }
 
-func maxViewMedia(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64) (*omap.Map, *tgc.Image, error) {
+func maxViewMedia(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64, index int) (*omap.Map, *tgc.Image, error) {
 	c, chatID, m, err := maxMessage(ctx, rule, messageID)
 	if err != nil {
 		return nil, nil, err
 	}
-	a := maxMedia(m)
+	a, count, err := maxMediaAt(m, index)
+	if err != nil {
+		return nil, nil, err
+	}
 	kind := "photo"
 	src := ""
 	switch attachType(a) {
@@ -458,6 +499,9 @@ func maxViewMedia(ctx context.Context, s *config.Settings, rule config.ChatRule,
 	}
 	dir := filepath.Join(s.DownloadsDir(), rule.Alias)
 	p := filepath.Join(dir, fmt.Sprintf("%d-%s.img", m.ID, kind))
+	if index > 0 {
+		p = filepath.Join(dir, fmt.Sprintf("%d.%d-%s.img", m.ID, index, kind))
+	}
 	if _, err := os.Stat(p); err != nil {
 		if _, err := maxc.Download(ctx, src, p, 20<<20, c.Agent()); err != nil {
 			return nil, nil, err
@@ -474,9 +518,12 @@ func maxViewMedia(ctx context.Context, s *config.Settings, rule config.ChatRule,
 	_ = c
 	_ = chatID
 	img := &tgc.Image{Data: data, Format: format, Kind: kind, Caption: m.Text}
-	logEvent(s, "view_media", "chat", rule.Alias, "message_id", m.ID, "kind", kind)
+	logEvent(s, "view_media", "chat", rule.Alias, "message_id", m.ID, "index", index, "kind", kind)
 	meta := omap.New().Set("chat", s.Ref(rule.Alias)).Set("message_id", m.ID).Set("kind", kind).
 		Set("caption", m.Text).Set("bytes", len(data))
+	if count > 1 {
+		meta.Set("index", index).Set("media_count", count)
+	}
 	return meta, img, nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"tgagent/internal/config"
+	"tgagent/internal/inbox"
 )
 
 func TestSlug(t *testing.T) {
@@ -89,7 +90,7 @@ func TestFoldersClosedForRemoteAgents(t *testing.T) {
 	if _, err := FolderChats(ctx, s, "Работа"); !errors.As(err, &d) {
 		t.Errorf("tg_folder_chats: %v", err)
 	}
-	if _, err := RequestAccess(ctx, s, 1, true, false, "нужно"); !errors.As(err, &d) {
+	if _, err := RequestAccess(ctx, s, 1, true, false, "нужно", false); !errors.As(err, &d) {
 		t.Errorf("tg_request_access: %v", err)
 	}
 	if _, err := WaitAccess(ctx, s, "x", 1); !errors.As(err, &d) {
@@ -132,5 +133,111 @@ func TestAccessCardsPreserveLineBreaks(t *testing.T) {
 		if !strings.Contains(pubCard, want) {
 			t.Fatalf("setCardMarkdown(public) missing %q:\n%q", want, pubCard)
 		}
+	}
+}
+
+func TestGrantAccessProjectOnly(t *testing.T) {
+	oldRoot := config.Root
+	config.Root = t.TempDir()
+	t.Cleanup(func() { config.Root = oldRoot })
+	os.MkdirAll(filepath.Join(config.Root, "config"), 0o700)
+	os.WriteFile(config.ChatsFile(), []byte("[[chat]]\nalias = \"saved\"\nid = \"me\"\ntitle = \"Избранное\"\nread = true\nsend = true\n"), 0o600)
+	load := func() *config.Settings {
+		rules, order, err := config.LoadChats(config.ChatsFile())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &config.Settings{Chats: rules, ChatOrder: order}
+	}
+
+	const projA = "C:/Users/vasis/projects_hobby/anastasia-assistant"
+	const projB = "C:/Users/vasis/projects_hobby/other"
+
+	// 1. Новый чат с project_only записывается в chats.toml сразу с projects = [projA].
+	r := &accessRequest{ID: "p1", Peer: -100888, Title: "Личный чат", Kind: "user", Read: true, Project: projA, Reason: "только для ассистента"}
+	card := accessCardMarkdown(r, nil, "")
+	if !strings.Contains(card, "**Доступ:** только проекту `"+projA+"`") {
+		t.Fatalf("карточка не показывает ограничение проектом:\n%s", card)
+	}
+	alias, err := grantAccess(load(), r, true, false, false)
+	if err != nil {
+		t.Fatalf("grantAccess project_only: %v", err)
+	}
+	s := load()
+	rule, ok := s.Chats[alias]
+	if !ok || !rule.Read || rule.Send || len(rule.Projects) != 1 || !config.SameProject(rule.Projects[0], projA) {
+		t.Fatalf("ожидали чат с projects=[%s], получили %+v", projA, rule)
+	}
+	if _, ok := s.RestrictProject(projA).Chats[alias]; !ok {
+		t.Fatal("свой проект должен видеть выданный чат")
+	}
+	if _, ok := s.RestrictProject(projB).Chats[alias]; ok {
+		t.Fatal("чужой проект не должен видеть выданный чат")
+	}
+	if _, ok := s.RestrictProject("").Chats[alias]; ok {
+		t.Fatal("сессия без проекта не должна видеть выданный чат")
+	}
+
+	// 2. Повтор (ретрай или расширение send) для того же проекта сохраняет projects.
+	again, err := grantAccess(load(), r, true, true, false)
+	if err != nil || again != alias {
+		t.Fatalf("расширение прав для того же проекта: %q %v", again, err)
+	}
+	rule = load().Chats[alias]
+	if !rule.Send || len(rule.Projects) != 1 || !config.SameProject(rule.Projects[0], projA) {
+		t.Fatalf("projects потерялись при обновлении: %+v", rule)
+	}
+
+	// 3. Другой проект и глобальный запрос получают отказ.
+	if _, err := grantAccess(load(), &accessRequest{Peer: -100888, Title: "Личный чат", Project: projB}, true, false, false); err == nil {
+		t.Fatal("чужой проект не должен менять project_only чат")
+	}
+	if _, err := grantAccess(load(), &accessRequest{Peer: -100888, Title: "Личный чат"}, true, false, false); err == nil {
+		t.Fatal("глобальный запрос не должен менять project_only чат")
+	}
+
+	// 4. project_only поверх уже открытого глобального чата — отказ.
+	if _, err := grantAccess(load(), &accessRequest{Peer: 777, Title: "Общий"}, true, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := grantAccess(load(), &accessRequest{Peer: 777, Title: "Общий", Project: projA}, true, true, false); err == nil {
+		t.Fatal("project_only поверх глобального чата должен отказывать")
+	}
+
+	// 5. RequestAccess(project_only=true) без известного проекта T3 — fail-closed.
+	oldProj := projectOfSession
+	t.Cleanup(func() { projectOfSession = oldProj })
+	projectOfSession = func(_ context.Context, session string) (string, error) {
+		if session == "sess-a" {
+			return projA, nil
+		}
+		if session == "sess-b" {
+			return projB, nil
+		}
+		return "", nil
+	}
+	var bad *Bad
+	if _, err := RequestAccess(context.Background(), load(), 12345, true, false, "нужно", true); !errors.As(err, &bad) {
+		t.Fatalf("project_only без сессии должен вернуть Bad, получили %v", err)
+	}
+
+	// 6. WaitAccess скрывает чужой project_only запрос.
+	ws := watchEnv(t)
+	if err := editAccess(ws, func(m map[string]*accessRequest) bool {
+		m["req-a"] = &accessRequest{ID: "req-a", Peer: 123, Title: "Личный", Status: accessGranted, Alias: "lichnyy", CanRead: true, Project: projA}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var nf *NotFound
+	if _, err := WaitAccess(WithAgent(context.Background(), &inbox.Addr{Session: "sess-b"}), ws, "req-a", 1); !errors.As(err, &nf) {
+		t.Fatalf("чужой проект не должен видеть WaitAccess: %v", err)
+	}
+	res, err := WaitAccess(WithAgent(context.Background(), &inbox.Addr{Session: "sess-a"}), ws, "req-a", 1)
+	if err != nil {
+		t.Fatalf("свой проект WaitAccess: %v", err)
+	}
+	if v, _ := res.Get("project_only"); v != true {
+		t.Fatalf("ожидали project_only=true в WaitAccess, получили %v", res)
 	}
 }

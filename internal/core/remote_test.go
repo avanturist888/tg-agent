@@ -277,7 +277,7 @@ func TestRemoteAgentScope(t *testing.T) {
 		!strings.Contains(err.Error(), "files недоступны") {
 		t.Fatalf("файлы от агента из контейнера: %v", err)
 	}
-	if _, err := DownloadFile(ctx, agent, "test", 1); err == nil {
+	if _, err := DownloadFile(ctx, agent, "test", 1, 0); err == nil {
 		t.Fatal("скачивание на диск шлюза")
 	}
 

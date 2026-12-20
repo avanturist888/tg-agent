@@ -647,9 +647,19 @@ func maxSerialize(ctx context.Context, c *maxc.Conn, m maxc.Message) *omap.Map {
 			out.Set("service_action", attachStr(a, "event"))
 		}
 	}
-	if a := maxMedia(&m); a != nil {
-		out.Set("media", maxMediaKind(a)) // скачать — tg_download_file, картинку — tg_view_media
-		maxMediaInfo(out, a)
+	if list := maxMediaList(&m); len(list) > 0 {
+		out.Set("media", maxMediaKind(list[0])) // скачать — tg_download_file, картинку — tg_view_media
+		maxMediaInfo(out, list[0])
+		if len(list) > 1 {
+			out.Set("media_count", len(list))
+			items := make([]*omap.Map, 0, len(list))
+			for i, a := range list {
+				it := omap.New().Set("index", i).Set("media", maxMediaKind(a))
+				maxMediaInfo(it, a)
+				items = append(items, it)
+			}
+			out.Set("attachments", items)
+		}
 	}
 	if r := m.Reactions; r != nil && len(r.Counters) > 0 {
 		list := make([]*omap.Map, 0, len(r.Counters))

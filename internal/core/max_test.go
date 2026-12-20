@@ -2,6 +2,9 @@ package core
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -143,5 +146,96 @@ func TestMaxMediaKinds(t *testing.T) {
 		if got := safeName(in); got != want {
 			t.Fatalf("имя файла %q: %s, ждали %s", in, got, want)
 		}
+	}
+}
+
+func TestMaxMediaAlbum(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/p0":
+			_, _ = w.Write([]byte("img-zero"))
+		case "/p1":
+			_, _ = w.Write([]byte("img-one-longer"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	m := maxc.Message{
+		ID: 4242,
+		Attaches: []map[string]any{
+			{"_type": "INLINE_KEYBOARD"},
+			{"_type": "PHOTO", "baseUrl": srv.URL + "/p0"},
+			{"_type": "PHOTO", "baseUrl": srv.URL + "/p1"},
+			{"_type": "FILE", "name": "hw.pdf", "size": int64(99)},
+		},
+	}
+
+	out := maxSerialize(context.Background(), nil, m)
+	raw := compact(out)
+	for _, want := range []string{
+		`"media":"photo"`,
+		`"media_count":3`,
+		`"attachments":[`,
+		`{"index":0,"media":"photo"}`,
+		`{"index":1,"media":"photo"}`,
+		`{"index":2,"media":"document","file":{"name":"hw.pdf","size":99}}`,
+	} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("альбом в maxSerialize: нет %s в %s", want, raw)
+		}
+	}
+
+	if _, _, err := maxMediaAt(&m, -1); err == nil {
+		t.Fatal("отрицательный index должен отказывать")
+	}
+	if _, _, err := maxMediaAt(&m, 3); err == nil {
+		t.Fatal("index == len должен отказывать")
+	}
+
+	dir := t.TempDir()
+	conn := &maxc.Conn{}
+	g0, c0, err := maxDownloadAt(context.Background(), conn, 0, &m, 0, dir, 1<<20)
+	if err != nil || c0 != 3 {
+		t.Fatalf("index=0: %v count=%d", err, c0)
+	}
+	g1, c1, err := maxDownloadAt(context.Background(), conn, 0, &m, 1, dir, 1<<20)
+	if err != nil || c1 != 3 {
+		t.Fatalf("index=1: %v count=%d", err, c1)
+	}
+	if g0.Path == g1.Path {
+		t.Fatalf("фото альбома перезаписали друг друга: %s", g0.Path)
+	}
+	b0, _ := os.ReadFile(g0.Path)
+	b1, _ := os.ReadFile(g1.Path)
+	if string(b0) != "img-zero" || string(b1) != "img-one-longer" {
+		t.Fatalf("содержимое файлов: %q vs %q", string(b0), string(b1))
+	}
+	// Повторный вызов берёт кэш без повторного скачивания.
+	g1b, _, err := maxDownloadAt(context.Background(), conn, 0, &m, 1, dir, 1<<20)
+	if err != nil || !g1b.Cached || g1b.Path != g1.Path {
+		t.Fatalf("кэш index=1: %+v %v", g1b, err)
+	}
+
+	// Коллизия имён: файл "1-hw.pdf" на index=0 и "hw.pdf" на index=1 не должны совпадать по пути.
+	mCol := maxc.Message{
+		ID: 42,
+		Attaches: []map[string]any{
+			{"_type": "PHOTO", "baseUrl": srv.URL + "/p0"},
+			{"_type": "PHOTO", "baseUrl": srv.URL + "/p1"},
+		},
+	}
+	cDir := t.TempDir()
+	a0, _, err := maxDownloadAt(context.Background(), conn, 0, &mCol, 0, cDir, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a1, _, err := maxDownloadAt(context.Background(), conn, 0, &mCol, 1, cDir, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(a1.Path, "42.1-photo-42.jpg") || a0.Path == a1.Path {
+		t.Fatalf("ожидали разделитель 42.1-..., получили a0=%s a1=%s", a0.Path, a1.Path)
 	}
 }

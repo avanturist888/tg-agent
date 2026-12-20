@@ -795,7 +795,10 @@ func waDownload(ctx context.Context, c *wac.Client, m *wac.Message, dir string, 
 	return got, nil
 }
 
-func (waNet) downloadFile(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64) (*omap.Map, error) {
+func (waNet) downloadFile(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64, index int) (*omap.Map, error) {
+	if index != 0 {
+		return nil, &Bad{Msg: "В WhatsApp у сообщения одно вложение (index=0)."}
+	}
 	c, m, err := waMessage(ctx, rule, messageID)
 	if err != nil {
 		return nil, err
@@ -810,7 +813,10 @@ func (waNet) downloadFile(ctx context.Context, s *config.Settings, rule config.C
 		Set("cached", got.Cached), nil
 }
 
-func (waNet) viewMedia(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64) (*omap.Map, *tgc.Image, error) {
+func (waNet) viewMedia(ctx context.Context, s *config.Settings, rule config.ChatRule, messageID int64, index int) (*omap.Map, *tgc.Image, error) {
+	if index != 0 {
+		return nil, nil, &Bad{Msg: "В WhatsApp у сообщения одно вложение (index=0)."}
+	}
 	c, m, err := waMessage(ctx, rule, messageID)
 	if err != nil {
 		return nil, nil, err
