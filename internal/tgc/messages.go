@@ -387,6 +387,9 @@ func MediaLabel(m *tg.Message) string {
 	if _, ok := m.Media.(*tg.MessageMediaToDo); ok {
 		return "todo"
 	}
+	if _, ok := m.Media.(*tg.MessageMediaContact); ok {
+		return "contact"
+	}
 	if doc != nil {
 		if name := fileName(doc); name != "" {
 			return "file:" + name
@@ -697,6 +700,9 @@ func (c *Conn) serialize(m tg.MessageClass, b *Batch, hide bool) *omap.Map {
 		if w := WidgetOf(v); w != nil {
 			out.Set("widget", WidgetInfo(w)) // HTML-сообщение бота; сам HTML — tg_view_media
 		}
+		if mc, ok := v.Media.(*tg.MessageMediaContact); ok {
+			out.Set("contact", contactInfo(mc, b))
+		}
 		setTodo(out, v)
 		if f := File(v); f != nil && PhotoOf(v) == nil && !isSticker(DocumentOf(v)) {
 			var name any
@@ -727,6 +733,41 @@ func (c *Conn) serialize(m tg.MessageClass, b *Batch, hide bool) *omap.Map {
 		return out
 	}
 	return omap.New().Set("id", m.GetID())
+}
+
+const maxVcardRunes = 2048
+
+// contactInfo — поля присланного контакта Telegram (MessageMediaContact).
+func contactInfo(c *tg.MessageMediaContact, b *Batch) *omap.Map {
+	m := omap.New()
+	if c.UserID != 0 {
+		m.Set("user_id", c.UserID)
+	}
+	first, last := strings.TrimSpace(c.FirstName), strings.TrimSpace(c.LastName)
+	if name := strings.Join(nonEmpty(first, last), " "); name != "" {
+		m.Set("name", name)
+	}
+	if first != "" {
+		m.Set("first_name", first)
+	}
+	if last != "" {
+		m.Set("last_name", last)
+	}
+	if c.UserID != 0 && b != nil {
+		if u, ok := b.Users[c.UserID]; ok && u.Username != "" {
+			m.Set("username", "@"+u.Username)
+		}
+	}
+	if phone := strings.TrimSpace(c.PhoneNumber); phone != "" {
+		m.Set("phone_number", phone)
+	}
+	if vcard := strings.TrimSpace(c.Vcard); vcard != "" {
+		if r := []rune(vcard); len(r) > maxVcardRunes {
+			vcard = string(r[:maxVcardRunes]) + "…"
+		}
+		m.Set("vcard", vcard)
+	}
+	return m
 }
 
 // setTopic — у сообщения форума: в какой оно теме.
