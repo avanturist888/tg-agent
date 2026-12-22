@@ -15,7 +15,7 @@ require (
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 	github.com/yuin/goldmark v1.8.5
-	go.mau.fi/whatsmeow v0.0.0-20261216173742-6986d8707c02
+	go.mau.fi/whatsmeow v0.0.0-20261222190848-64f7de68a738
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
