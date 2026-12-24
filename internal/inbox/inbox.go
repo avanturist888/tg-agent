@@ -159,6 +159,26 @@ func FromEnv() *Addr {
 	return a
 }
 
+// MetaFromEnv — _meta с id треда из окружения провайдера (Antigravity, Codex)
+// для CLI-вызовов (tg tool-call), когда у процесса нет канала Claude Code.
+// Сами значения служба всё равно проверяет по базе T3 (core.AgentFromMeta).
+func MetaFromEnv() map[string]any {
+	meta := map[string]any{}
+	if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); v != "" {
+		meta["antigravity.google/conversation_id"] = v
+	}
+	if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_ROOT_CONVERSATION_ID")); v != "" {
+		meta["antigravity.google/root_conversation_id"] = v
+	}
+	if v := strings.TrimSpace(os.Getenv("CODEX_THREAD_ID")); v != "" {
+		meta["thread_id"] = v
+	}
+	if len(meta) == 0 {
+		return nil
+	}
+	return meta
+}
+
 // Key — чья это сессия: id сессии, а у старых Claude Code без него — сам канал.
 func (a Addr) Key() string {
 	if a.Session != "" {

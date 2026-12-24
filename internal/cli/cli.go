@@ -923,8 +923,12 @@ func cmdToolCall(ctx context.Context, args []string) int {
 		return fail(err)
 	}
 	var res mcp.CallToolResult
-	// запущены из сессии Claude Code (прослойкой или агентом) — её канал для tg_subscribe
+	// запущены из сессии агента (Claude Code, Antigravity, Codex) — передаём её
+	// идентификатор службе для tg_subscribe и проверки projects (по базе T3, не по cwd)
 	ta := service.ToolArgs{Name: args[0], Args: json.RawMessage(raw), Agent: inbox.FromEnv()}
+	if ta.Agent == nil {
+		ta.Meta = inbox.MetaFromEnv()
+	}
 	if err := service.Do(ctx, "tool", ta, &res); err != nil {
 		res = *mcpserver.Failed(err)
 	}

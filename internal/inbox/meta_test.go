@@ -83,3 +83,33 @@ func TestFromMetaAntigravity(t *testing.T) {
 		}
 	}
 }
+
+func TestMetaFromEnv(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	if got := MetaFromEnv(); got != nil {
+		t.Fatalf("пустое окружение должно давать nil, получили %+v", got)
+	}
+
+	const convID = "f2a4c6e8-1357-49bd-a012-3456789abcde"
+	const rootID = "11111111-2222-4333-8444-555555555555"
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", convID)
+	t.Setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", rootID)
+	meta := MetaFromEnv()
+	if !Antigravity(meta) {
+		t.Fatalf("MetaFromEnv не узнан как Antigravity: %+v", meta)
+	}
+	c := FromMeta(meta)
+	if len(c) != 2 || c[0].Session != convID || c[1].Session != rootID {
+		t.Fatalf("FromMeta(MetaFromEnv()): %+v", c)
+	}
+
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", rootID)
+	c2 := FromMeta(MetaFromEnv())
+	if len(c2) != 1 || c2[0].Session != rootID {
+		t.Fatalf("CODEX_THREAD_ID: %+v", c2)
+	}
+}
