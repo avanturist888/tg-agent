@@ -844,8 +844,8 @@ func (c *Conn) ChatStatus(ctx context.Context, rules []config.ChatRule) (map[str
 					preview = chatPreview(msg)
 				}
 			}
-			status[r.Alias] = omap.New().Set("unread", d.Unread).Set("unread_mentions", d.Mentions).
-				Set("last_message_at", at).Set("last_message_preview", preview)
+			status[r.Alias] = omap.New().Set("unread", d.Unread).Set("read_inbox_max_id", d.ReadInboxMaxID).
+				Set("unread_mentions", d.Mentions).Set("last_message_at", at).Set("last_message_preview", preview)
 		}
 	}
 	if len(peers) == 0 {
@@ -876,8 +876,8 @@ func (c *Conn) ChatStatus(ctx context.Context, rules []config.ChatRule) (map[str
 					preview = chatPreview(msg)
 				}
 			}
-			status[w.alias] = omap.New().Set("unread", dlg.UnreadCount).Set("unread_mentions", dlg.UnreadMentionsCount).
-				Set("last_message_at", at).Set("last_message_preview", preview)
+			status[w.alias] = omap.New().Set("unread", dlg.UnreadCount).Set("read_inbox_max_id", dlg.ReadInboxMaxID).
+				Set("unread_mentions", dlg.UnreadMentionsCount).Set("last_message_at", at).Set("last_message_preview", preview)
 		}
 	}
 	c.Peers.Save()
@@ -988,12 +988,13 @@ func (c *Conn) TopMessages(ctx context.Context, targets map[string]Target) (map[
 
 // DialogRow — строка `tg dialogs`.
 type DialogRow struct {
-	ID       int64
-	Title    string
-	Username string
-	Kind     string
-	Unread   int
-	Archived bool
+	ID             int64
+	Title          string
+	Username       string
+	Kind           string
+	Unread         int
+	ReadInboxMaxID int
+	Archived       bool
 }
 
 // ListDialogs — все диалоги аккаунта; только для человека, агенту не отдаётся.
@@ -1011,7 +1012,7 @@ func (c *Conn) ListDialogs(ctx context.Context, limit int) ([]DialogRow, error) 
 
 // dialogRow — строка диалога: название, тип (user / bot / group / channel).
 func dialogRow(d Dialog, page *DialogPage) DialogRow {
-	row := DialogRow{ID: MarkedPeerID(d.Peer), Unread: d.Unread, Archived: d.FolderID != 0}
+	row := DialogRow{ID: MarkedPeerID(d.Peer), Unread: d.Unread, ReadInboxMaxID: d.ReadInboxMaxID, Archived: d.FolderID != 0}
 	switch p := d.Peer.(type) {
 	case *tg.PeerUser:
 		row.Kind = "user"

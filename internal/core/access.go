@@ -167,7 +167,7 @@ func FolderChats(ctx context.Context, s *config.Settings, folder string) (*omap.
 		if r.Username != "" {
 			item.Set("username", "@"+r.Username)
 		}
-		item.Set("unread", r.Unread)
+		item.Set("unread", r.Unread).Set("read_inbox_max_id", r.ReadInboxMaxID)
 		if rule, ok := known[r.ID]; ok {
 			item.Set("alias", s.Ref(rule.Alias)).Set("can_read", rule.Read).Set("can_send", rule.Send)
 		} else {
