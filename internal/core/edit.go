@@ -176,8 +176,8 @@ func EditMessage(ctx context.Context, s *config.Settings, chat string, messageID
 	if format != "markdown" && format != "plain" {
 		return nil, &Bad{Msg: "format: только 'markdown' или 'plain'."}
 	}
-	if n := len([]rune(text)); n > 32768 {
-		return nil, &Bad{Msg: fmt.Sprintf("Слишком длинно: %d символов, предел Telegram — 32768.", n)}
+	if err := checkTextLen(s, rule, text, format); err != nil {
+		return nil, err
 	}
 	var old string
 	var peerID int64

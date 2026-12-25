@@ -34,24 +34,26 @@ func (c *Conn) EditMessage(ctx context.Context, t Target, id int, text, format s
 	}
 	if format == "markdown" {
 		var reason string
-		rich, err := c.richInput(ctx, text)
-		if err == nil {
-			req := &tg.MessagesEditMessageRequest{}
-			req.SetMessage("")
-			req.SetRichMessage(rich)
-			err := edit(req)
+		if !t.NoRich {
+			rich, err := c.richInput(ctx, text)
 			if err == nil {
-				return result("rich_markdown"), nil
+				req := &tg.MessagesEditMessageRequest{}
+				req.SetMessage("")
+				req.SetRichMessage(rich)
+				err := edit(req)
+				if err == nil {
+					return result("rich_markdown"), nil
+				}
+				if _, ok := tgerr.As(err); !ok {
+					return nil, err
+				}
+				reason = RPCErrorText(err)
+			} else {
+				if ctx.Err() != nil {
+					return nil, err
+				}
+				reason = "упоминания: " + RPCErrorText(err)
 			}
-			if _, ok := tgerr.As(err); !ok {
-				return nil, err
-			}
-			reason = RPCErrorText(err)
-		} else {
-			if ctx.Err() != nil {
-				return nil, err
-			}
-			reason = "упоминания: " + RPCErrorText(err)
 		}
 		plain, entities := ParseMarkdown(text)
 		for i, e := range entities {
@@ -64,6 +66,9 @@ func (c *Conn) EditMessage(ctx context.Context, t Target, id int, text, format s
 		}
 		if err := edit(req2); err != nil {
 			return nil, err
+		}
+		if t.NoRich {
+			return result("markdown"), nil
 		}
 		return result("markdown_fallback").Set("fallback_reason", reason), nil
 	}

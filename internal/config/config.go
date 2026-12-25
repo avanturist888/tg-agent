@@ -97,7 +97,13 @@ type ChatRule struct {
 	// (workspace_root). Пусто — доступен всем локальным агентам; непусто —
 	// fail-closed: видят только подтверждённые треды перечисленных проектов.
 	Projects []string
+	// Rich — отправлять ли markdown как InputRichMessage (nil/true — да;
+	// false — классический Message + MessageEntity для старых клиентов Telegram).
+	Rich *bool
 }
+
+// RichEnabled — разрешён ли InputRichMessage для этого чата (по умолчанию true).
+func (r ChatRule) RichEnabled() bool { return r.Rich == nil || *r.Rich }
 
 // AllowsProject — доступен ли чат локальному агенту с путём проекта project.
 func (r ChatRule) AllowsProject(project string) bool {
@@ -381,6 +387,14 @@ func LoadChats(path string) (map[string]ChatRule, []string, error) {
 				projects = append(projects, strings.TrimSpace(ps))
 			}
 		}
+		var rich *bool
+		if rawRich, hasRich := entry["rich"]; hasRich {
+			b, ok := rawRich.(bool)
+			if !ok {
+				return nil, nil, cfgErr("%s: у чата '%s' поле rich должно быть true или false", path, alias)
+			}
+			rich = &b
+		}
 		rules[alias] = ChatRule{
 			Alias:    alias,
 			Peer:     peer,
@@ -390,6 +404,7 @@ func LoadChats(path string) (map[string]ChatRule, []string, error) {
 			Auto:     truthy(valueOr(entry, "auto_send", false)),
 			Note:     fmt.Sprint(valueOr(entry, "note", "")),
 			Projects: projects,
+			Rich:     rich,
 		}
 		order = append(order, alias)
 	}

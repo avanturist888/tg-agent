@@ -168,26 +168,28 @@ func (c *Conn) SendMessage(ctx context.Context, t Target, text string, reply *in
 
 	if format == "markdown" {
 		var reason string
-		rich, err := c.richInput(ctx, text)
-		if err == nil {
-			req := &tg.MessagesSendMessageRequest{Message: ""}
-			req.SetRichMessage(rich)
-			id, date, err := send(req)
+		if !t.NoRich {
+			rich, err := c.richInput(ctx, text)
 			if err == nil {
-				return result(id, date, "rich_markdown"), nil
+				req := &tg.MessagesSendMessageRequest{Message: ""}
+				req.SetRichMessage(rich)
+				id, date, err := send(req)
+				if err == nil {
+					return result(id, date, "rich_markdown"), nil
+				}
+				if !Rejected(err) {
+					// сеть, отмена, ошибка сервера, «уже отправлено» — сообщение
+					// могло уйти: второй раз другим видом не шлём
+					return nil, err
+				}
+				reason = RPCErrorText(err)
+			} else {
+				if ctx.Err() != nil {
+					return nil, err
+				}
+				// не разобрали упоминания — запасной путь их сохранит
+				reason = "упоминания: " + RPCErrorText(err)
 			}
-			if !Rejected(err) {
-				// сеть, отмена, ошибка сервера, «уже отправлено» — сообщение
-				// могло уйти: второй раз другим видом не шлём
-				return nil, err
-			}
-			reason = RPCErrorText(err)
-		} else {
-			if ctx.Err() != nil {
-				return nil, err
-			}
-			// не разобрали упоминания — запасной путь их сохранит
-			reason = "упоминания: " + RPCErrorText(err)
 		}
 		plain, entities := ParseMarkdown(text)
 		for i, e := range entities {
@@ -200,6 +202,9 @@ func (c *Conn) SendMessage(ctx context.Context, t Target, text string, reply *in
 		id, date, err := send(req2)
 		if err != nil {
 			return nil, err
+		}
+		if t.NoRich {
+			return result(id, date, "markdown"), nil
 		}
 		return result(id, date, "markdown_fallback").Set("fallback_reason", reason), nil
 	}

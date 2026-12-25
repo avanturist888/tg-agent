@@ -198,6 +198,9 @@ func ListChatsWith(ctx context.Context, s *config.Settings, o ListOpts) (*omap.M
 		if rule.Read {
 			item.Set("feed", omap.New().Set("last_id", FeedLast(s, rule.Alias)))
 		}
+		if !rule.RichEnabled() {
+			item.Set("rich", false)
+		}
 		chats = append(chats, item)
 	}
 	if withStatus {
@@ -1069,6 +1072,22 @@ func sentAs(f outbox.FileSnap) string {
 
 // DraftMessage — tg_draft_message. Ничего не отправляет само; в чате с
 // автоотправкой ставит сообщение в очередь с окном на отмену.
+func checkTextLen(s *config.Settings, rule config.ChatRule, text, format string) error {
+	if s.IsTelegram() && !rule.RichEnabled() {
+		plain := text
+		if format == "markdown" {
+			plain, _ = tgc.ParseMarkdown(text)
+		}
+		if n := len([]rune(plain)); n > 4096 {
+			return &Bad{fmt.Sprintf("Слишком длинно для чата с rich=false: %d символов, предел обычного сообщения Telegram — 4096.", n)}
+		}
+	}
+	if n := len([]rune(text)); n > 32768 {
+		return &Bad{fmt.Sprintf("Слишком длинно: %d символов, предел Telegram — 32768.", n)}
+	}
+	return nil
+}
+
 // asFiles — картинки тоже документами, без сжатия (иначе jpg/png уходят фото).
 // scheduleAt — время нативной отложенной публикации Telegram (RFC3339, "" — сразу).
 func DraftMessage(ctx context.Context, s *config.Settings, chat, text string, replyTo *int64, note, format string, files []string, asFiles bool, topic int, scheduleAt string) (*omap.Map, error) {
@@ -1086,8 +1105,8 @@ func DraftMessage(ctx context.Context, s *config.Settings, chat, text string, re
 	if format != "markdown" && format != "plain" {
 		return nil, &Bad{"format: только 'markdown' или 'plain'."}
 	}
-	if n := len([]rune(text)); n > 32768 {
-		return nil, &Bad{fmt.Sprintf("Слишком длинно: %d символов, предел Telegram — 32768.", n)}
+	if err := checkTextLen(s, rule, text, format); err != nil {
+		return nil, err
 	}
 	if s.Agent != nil && len(files) > 0 {
 		return nil, &Bad{Msg: remoteNoFiles}
@@ -1435,6 +1454,7 @@ func deliverTelegram(ctx context.Context, s *config.Settings, rule config.ChatRu
 			return notSent(err)
 		}
 		t.Topic = d.Topic
+		t.NoRich = !rule.RichEnabled()
 		if err := beforeSend(ctx); err != nil {
 			return err
 		}

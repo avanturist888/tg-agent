@@ -252,6 +252,9 @@ type Target struct {
 	// ScheduleAt — точное время публикации отложенного сообщения (schedule_at);
 	// важнее ScheduleIn.
 	ScheduleAt time.Time
+	// NoRich — не использовать InputRichMessage (rich = false в chats.toml):
+	// markdown уходит классическим Message + MessageEntity.
+	NoRich bool
 }
 
 // ScheduleLead — за сколько до ScheduleAt прекращаются любые попытки отправки:
