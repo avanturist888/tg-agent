@@ -54,6 +54,23 @@ try {
     })
     @{ schema = 1; commit = $commit; build = $build; files = $files } |
         ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $Artifacts 'manifest.json')
+    # Rotate old release-* staging directories in mirror bin/ so worker disk C: does not fill up (keep 2 newest, always keep current $Artifacts).
+    $currentNorm = $Artifacts.TrimEnd([char[]]'\/')
+    $oldDirs = @(Get-ChildItem -LiteralPath $artifactRoot -Directory -Filter 'release-*' -ErrorAction SilentlyContinue |
+        Where-Object {
+            ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+            -not $currentNorm.Equals($_.FullName.TrimEnd([char[]]'\/'), [StringComparison]::OrdinalIgnoreCase) -and
+            -not $currentNorm.StartsWith($_.FullName.TrimEnd([char[]]'\/') + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
+        } |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -Skip 1)
+    foreach ($oldDir in $oldDirs) {
+        try {
+            Remove-Item -LiteralPath $oldDir.FullName -Recurse -Force -ErrorAction Stop
+        } catch {
+            Write-Warning "rotate: $($oldDir.Name): $_"
+        }
+    }
 } finally {
     $env:CGO_ENABLED = $savedCGO
     Pop-Location
