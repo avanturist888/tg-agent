@@ -303,6 +303,9 @@ type ReadOpts struct {
 	Topic int
 	// Since — только сообщения не раньше этого времени (ноль — без границы)
 	Since time.Time
+	// MaxChars / TextOffset — чтение длинных сообщений частями (в рунах; 0 — без обрезки)
+	MaxChars   int
+	TextOffset int
 	// Untrusted — читает агент разбора незнакомых: чтение ничего не запускает
 	// (кнопки с кодом в MAX не раскрываются)
 	Untrusted bool
@@ -324,6 +327,9 @@ func ReadChat(ctx context.Context, s *config.Settings, chat string, o ReadOpts) 
 // readRule — ReadChat для чата, доступ к которому уже проверен.
 func readRule(ctx context.Context, s *config.Settings, rule config.ChatRule, isPublic bool, o ReadOpts) (*omap.Map, error) {
 	var err error
+	if o.MaxChars < 0 || o.TextOffset < 0 {
+		return nil, &Bad{Msg: "max_chars и text_offset не могут быть отрицательными."}
+	}
 	if !o.Since.IsZero() && o.Limit <= 0 {
 		o.Limit = s.MaxLimit // «за сутки» — сколько можно за раз, а не 50
 	}
@@ -343,6 +349,9 @@ func readRule(ctx context.Context, s *config.Settings, rule config.ChatRule, isP
 	}
 	if err != nil {
 		return nil, err
+	}
+	if o.MaxChars > 0 || o.TextOffset > 0 {
+		sliceMessagesText(messages, o.MaxChars, o.TextOffset)
 	}
 	var searchVal any
 	if o.Search != "" {
@@ -389,6 +398,53 @@ func readRule(ctx context.Context, s *config.Settings, rule config.ChatRule, isP
 		}
 	}
 	return out.Set("messages", messages), nil
+}
+
+func sliceMessagesText(messages []*omap.Map, maxChars, textOffset int) {
+	for _, m := range messages {
+		if m == nil {
+			continue
+		}
+		sliceMsgText(m, maxChars, textOffset)
+		if maxChars > 0 {
+			if raw, ok := m.Get("reply_to_message"); ok {
+				if reply, ok := raw.(*omap.Map); ok && reply != nil {
+					sliceMsgText(reply, maxChars, 0)
+				}
+			}
+		}
+	}
+}
+
+func sliceMsgText(m *omap.Map, maxChars, offset int) {
+	raw, ok := m.Get("text")
+	if !ok {
+		return
+	}
+	text, ok := raw.(string)
+	if !ok || text == "" {
+		return
+	}
+	runes := []rune(text)
+	total := len(runes)
+	start := offset
+	if start > total {
+		start = total
+	}
+	end := total
+	if maxChars > 0 && start+maxChars < end {
+		end = start + maxChars
+	}
+	if start == 0 && end == total {
+		return
+	}
+	m.Set("text", string(runes[start:end]))
+	m.Set("text_offset", start)
+	m.Set("text_len", total)
+	m.Set("text_truncated", end < total)
+	if end < total {
+		m.Set("next_offset", end)
+	}
 }
 
 // readTelegram — тело ReadChat для Telegram.

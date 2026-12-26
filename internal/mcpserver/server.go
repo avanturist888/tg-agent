@@ -124,13 +124,15 @@ type listChatsIn struct {
 }
 
 type readChatIn struct {
-	Chat     string `json:"chat" jsonschema:"alias из tg_list_chats"`
-	Limit    int    `json:"limit,omitempty" jsonschema:"сколько сообщений (по умолчанию 50)"`
-	BeforeID int    `json:"before_id,omitempty" jsonschema:"вернуть сообщения СТАРШЕ этого id"`
-	AfterID  int    `json:"after_id,omitempty" jsonschema:"вернуть сообщения НОВЕЕ этого id"`
-	IDs      []int  `json:"ids,omitempty" jsonschema:"конкретные сообщения по id (тогда limit, before_id, after_id не нужны)"`
-	Topic    int    `json:"topic,omitempty" jsonschema:"только эта тема форума (id из tg_list_topics; General — 1)"`
-	Since    string `json:"since,omitempty" jsonschema:"только сообщения с этого времени: 24h, 90m, 2d, 1w или дата 2026-11-02 / 2026-11-02T10:00 (местное время)"`
+	Chat       string `json:"chat" jsonschema:"alias из tg_list_chats"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"сколько сообщений (по умолчанию 50)"`
+	BeforeID   int    `json:"before_id,omitempty" jsonschema:"вернуть сообщения СТАРШЕ этого id"`
+	AfterID    int    `json:"after_id,omitempty" jsonschema:"вернуть сообщения НОВЕЕ этого id"`
+	IDs        []int  `json:"ids,omitempty" jsonschema:"конкретные сообщения по id (тогда limit, before_id, after_id не нужны)"`
+	Topic      int    `json:"topic,omitempty" jsonschema:"только эта тема форума (id из tg_list_topics; General — 1)"`
+	Since      string `json:"since,omitempty" jsonschema:"только сообщения с этого времени: 24h, 90m, 2d, 1w или дата 2026-11-02 / 2026-11-02T10:00 (местное время)"`
+	MaxChars   int    `json:"max_chars,omitempty" jsonschema:"максимум символов текста на сообщение (0 — без обрезки; для чтения длинных сообщений частями)"`
+	TextOffset int    `json:"text_offset,omitempty" jsonschema:"сдвиг в символах от начала текста (вместе с ids=[id]/limit=1 для дочитывания с next_offset)"`
 }
 
 type topicsIn struct {
@@ -572,7 +574,8 @@ send=true — с отправкой; project_only=true — открыть чат
 					return nil, err
 				}
 				return core.ReadChat(ctx, s, in.Chat, core.ReadOpts{Limit: in.Limit, BeforeID: in.BeforeID,
-					AfterID: in.AfterID, IDs: in.IDs, Transcribe: true, Topic: in.Topic, Since: since})
+					AfterID: in.AfterID, IDs: in.IDs, Transcribe: true, Topic: in.Topic, Since: since,
+					MaxChars: in.MaxChars, TextOffset: in.TextOffset})
 			})
 		})
 
