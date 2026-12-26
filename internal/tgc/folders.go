@@ -297,3 +297,82 @@ func (c *Conn) dialogsFresh(ctx context.Context, limit int) (*DialogPage, error)
 		}
 	}
 }
+
+func normChatQuery(s string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(s)), "ё", "е")
+}
+
+// MatchChatQuery — совпадение подстроки query в названии или @username (без учёта регистра и ё/е).
+func MatchChatQuery(query, title, username string) bool {
+	q := normChatQuery(query)
+	if q == "" {
+		return false
+	}
+	if strings.Contains(normChatQuery(title), q) {
+		return true
+	}
+	u := strings.TrimPrefix(normChatQuery(username), "@")
+	qClean := strings.TrimPrefix(q, "@")
+	return u != "" && qClean != "" && strings.Contains(u, qClean)
+}
+
+// SearchMyChats — быстрый поиск среди собственных чатов/диалогов владельца
+// (только метаданные, без сообщений): серверный contacts.search (MyResults) +
+// локальный поиск по dialogsFresh (включая полный архив folder_id=1).
+func (c *Conn) SearchMyChats(ctx context.Context, query string, limit int) ([]DialogRow, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	var out []DialogRow
+	seen := map[int64]bool{}
+	page, pageErr := c.dialogsFresh(ctx, 0)
+	if pageErr == nil {
+		for _, d := range page.Dialogs {
+			row := dialogRow(d, page)
+			if MatchChatQuery(query, row.Title, row.Username) && !seen[row.ID] {
+				seen[row.ID] = true
+				out = append(out, row)
+				if len(out) >= limit {
+					return out, nil
+				}
+			}
+		}
+	}
+	// Серверный поиск по собственным чатам/контактам (MyResults — не глобальные чужие каналы):
+	// находит даже старые/глубокие диалоги, если их не было в DialogPage.
+	res, searchErr := c.API.ContactsSearch(ctx, &tg.ContactsSearchRequest{Q: strings.TrimSpace(query), Limit: 50})
+	if searchErr == nil && res != nil {
+		c.Peers.Remember(res.Users, res.Chats)
+		mini := &DialogPage{Users: map[int64]*tg.User{}, Chats: map[int64]tg.ChatClass{}}
+		for _, u := range res.Users {
+			if user, ok := u.(*tg.User); ok {
+				mini.Users[user.ID] = user
+			}
+		}
+		for _, ch := range res.Chats {
+			mini.Chats[ch.GetID()] = ch
+		}
+		for _, p := range res.MyResults {
+			id := MarkedPeerID(p)
+			if id == 0 || seen[id] {
+				continue
+			}
+			row := dialogRow(Dialog{Peer: p}, mini)
+			if row.Title == "" && row.Username == "" {
+				continue
+			}
+			seen[id] = true
+			out = append(out, row)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	if len(out) == 0 && pageErr != nil && searchErr != nil {
+		return nil, pageErr
+	}
+	return out, nil
+}

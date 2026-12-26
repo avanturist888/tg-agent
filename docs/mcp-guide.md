@@ -20,7 +20,7 @@ MCP-сервер `telegram` даёт доступ к Telegram-аккаунту �
 | `tg_list_chats` | Какие чаты доступны: `alias`, `can_read`, `can_send`, `auto_send`, заметка владельца, `sets` — открытые группы (папка, публичные каналы) с числом чатов; сами чаты группы — `set="<папка>"`/`"public_channels"`/`"all"` или `active_since="24h"` (только где писали за это время, с `via`). `with_status=true` — ещё и `unread`, `read_inbox_max_id` (Telegram: id последнего прочитанного входящего сообщения; посты с `id > read_inbox_max_id` не прочитаны) |
 | `tg_read_chat` | История чата: `chat`, `limit`, `before_id`, `after_id`, `since` («24h», «2d», дата), `max_chars`/`text_offset` (чтение длинного сообщения частями с `ids=[id]`/`limit=1`; дочитывай с `text_offset=next_offset`, пока есть `next_offset`) |
 | `tg_mark_read` | Отметить посты **канала** прочитанными до `up_to_id` — то, что вошло в твою сводку (только каналы) |
-| `tg_list_folders` / `tg_folder_chats` | Папки владельца и чаты в них (только названия) — найти чат вне белого списка |
+| `tg_list_folders` / `tg_folder_chats` / `tg_find_chat` | Папки владельца, чаты в них и быстрый поиск чата по названию/@username (включая архив, без чтения сообщений) — найти `chat_id` для `tg_request_access` |
 | `tg_request_access` / `tg_wait_access` | Попросить владельца открыть чат, папку целиком, все публичные каналы или право раскладывать чаты: карточка с кнопками в боте |
 | `tg_request_spoiler` | Попросить владельца открыть спойлеры сообщений (по умолчанию скрыты, см. «Спойлеры»); решение — тоже `tg_wait_access` |
 | `tg_unfiled_chats` / `tg_move_chat` / `tg_archive_chat` | Чаты вне папок, перенос между папками, архив — отдельное право владельца (см. «Папки и архив») |

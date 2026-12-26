@@ -489,85 +489,107 @@ type DialogPage struct {
 }
 
 // IterDialogs — все диалоги аккаунта (вместе с архивом), страницами по 100.
-// limit <= 0 — без ограничения.
+// limit <= 0 — без ограничения (включает отдельный проход по архиву folder_id=1).
 func (c *Conn) IterDialogs(ctx context.Context, limit int) (*DialogPage, error) {
 	page := &DialogPage{Users: map[int64]*tg.User{}, Chats: map[int64]tg.ChatClass{}, Messages: map[string]tg.MessageClass{}}
-	var (
-		offsetDate int
-		offsetID   int
-		offsetPeer tg.InputPeerClass = &tg.InputPeerEmpty{}
-		seen                         = map[string]bool{}
-	)
-	for {
-		want := 100
-		if limit > 0 && limit-len(page.Dialogs) < want {
-			want = limit - len(page.Dialogs)
+	seen := map[string]bool{}
+	iterFolder := func(folderID *int) error {
+		var (
+			offsetDate int
+			offsetID   int
+			offsetPeer tg.InputPeerClass = &tg.InputPeerEmpty{}
+			fetched    int
+		)
+		for {
+			want := 100
+			if limit > 0 && limit-len(page.Dialogs) < want {
+				want = limit - len(page.Dialogs)
+			}
+			if want <= 0 {
+				break
+			}
+			req := &tg.MessagesGetDialogsRequest{
+				OffsetDate: offsetDate, OffsetID: offsetID, OffsetPeer: offsetPeer, Limit: want,
+			}
+			if folderID != nil {
+				req.SetFolderID(*folderID)
+			}
+			res, err := c.API.MessagesGetDialogs(ctx, req)
+			if err != nil {
+				return err
+			}
+			var (
+				dialogs  []tg.DialogClass
+				messages []tg.MessageClass
+				users    []tg.UserClass
+				chats    []tg.ChatClass
+				total    = -1
+				complete bool
+			)
+			switch r := res.(type) {
+			case *tg.MessagesDialogs:
+				dialogs, messages, users, chats, complete = r.Dialogs, r.Messages, r.Users, r.Chats, true
+			case *tg.MessagesDialogsSlice:
+				dialogs, messages, users, chats, total = r.Dialogs, r.Messages, r.Users, r.Chats, r.Count
+			case *tg.MessagesDialogsNotModified:
+				return nil
+			}
+			c.Peers.Remember(users, chats)
+			for _, u := range users {
+				if user, ok := u.(*tg.User); ok {
+					page.Users[user.ID] = user
+				}
+			}
+			for _, ch := range chats {
+				page.Chats[ch.GetID()] = ch
+			}
+			for _, m := range messages {
+				page.Messages[msgKey(m)] = m
+			}
+			added := 0
+			var last *tg.Dialog
+			for _, d := range dialogs {
+				dlg, ok := d.(*tg.Dialog)
+				if !ok {
+					continue
+				}
+				last = dlg
+				fetched++
+				key := peerKey(dlg.Peer)
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				folder, _ := dlg.GetFolderID()
+				if folder == 0 && folderID != nil {
+					folder = *folderID
+				}
+				muteUntil, _ := dlg.NotifySettings.GetMuteUntil()
+				page.Dialogs = append(page.Dialogs, Dialog{Peer: dlg.Peer, Unread: dlg.UnreadCount,
+					ReadInboxMaxID: dlg.ReadInboxMaxID, Top: dlg.TopMessage,
+					FolderID: folder, Muted: muteUntil > int(time.Now().Unix()), UnreadMark: dlg.UnreadMark,
+					Mentions: dlg.UnreadMentionsCount})
+				added++
+			}
+			if complete || len(dialogs) == 0 || last == nil || added == 0 || (total >= 0 && fetched >= total) {
+				break
+			}
+			offsetID = last.TopMessage
+			if m, ok := page.Messages[peerKey(last.Peer)+":"+strconv.Itoa(last.TopMessage)]; ok {
+				offsetDate = messageDate(m)
+			}
+			offsetPeer = c.inputPeerOf(last.Peer)
 		}
-		if want <= 0 {
-			break
-		}
-		res, err := c.API.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
-			OffsetDate: offsetDate, OffsetID: offsetID, OffsetPeer: offsetPeer, Limit: want,
-		})
-		if err != nil {
+		return nil
+	}
+	if err := iterFolder(nil); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		archive := 1
+		if err := iterFolder(&archive); err != nil {
 			return nil, err
 		}
-		var (
-			dialogs  []tg.DialogClass
-			messages []tg.MessageClass
-			users    []tg.UserClass
-			chats    []tg.ChatClass
-			total    = -1
-		)
-		switch r := res.(type) {
-		case *tg.MessagesDialogs:
-			dialogs, messages, users, chats = r.Dialogs, r.Messages, r.Users, r.Chats
-		case *tg.MessagesDialogsSlice:
-			dialogs, messages, users, chats, total = r.Dialogs, r.Messages, r.Users, r.Chats, r.Count
-		case *tg.MessagesDialogsNotModified:
-			return page, nil
-		}
-		c.Peers.Remember(users, chats)
-		for _, u := range users {
-			if user, ok := u.(*tg.User); ok {
-				page.Users[user.ID] = user
-			}
-		}
-		for _, ch := range chats {
-			page.Chats[ch.GetID()] = ch
-		}
-		for _, m := range messages {
-			page.Messages[msgKey(m)] = m
-		}
-		added := 0
-		for _, d := range dialogs {
-			dlg, ok := d.(*tg.Dialog)
-			if !ok {
-				continue
-			}
-			key := peerKey(dlg.Peer)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			folder, _ := dlg.GetFolderID()
-			muteUntil, _ := dlg.NotifySettings.GetMuteUntil()
-			page.Dialogs = append(page.Dialogs, Dialog{Peer: dlg.Peer, Unread: dlg.UnreadCount,
-				ReadInboxMaxID: dlg.ReadInboxMaxID, Top: dlg.TopMessage,
-				FolderID: folder, Muted: muteUntil > int(time.Now().Unix()), UnreadMark: dlg.UnreadMark,
-				Mentions: dlg.UnreadMentionsCount})
-			added++
-		}
-		if len(dialogs) < want || added == 0 || (total >= 0 && len(page.Dialogs) >= total) {
-			break
-		}
-		// следующая страница — от последнего диалога
-		last := dialogs[len(dialogs)-1].(*tg.Dialog)
-		offsetID = last.TopMessage
-		if m, ok := page.Messages[peerKey(last.Peer)+":"+strconv.Itoa(last.TopMessage)]; ok {
-			offsetDate = messageDate(m)
-		}
-		offsetPeer = c.inputPeerOf(last.Peer)
 	}
 	c.Peers.Save()
 	return page, nil

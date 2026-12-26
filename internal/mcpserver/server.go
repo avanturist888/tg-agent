@@ -149,6 +149,12 @@ type folderChatsIn struct {
 	Account string `json:"account,omitempty" jsonschema:"аккаунт, чьи папки (по умолчанию основной)"`
 }
 
+type findChatIn struct {
+	Query   string `json:"query" jsonschema:"часть названия или @username чата"`
+	Account string `json:"account,omitempty" jsonschema:"аккаунт (по умолчанию основной)"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"сколько совпадений вернуть (по умолчанию 30, до 100)"`
+}
+
 type accountNoteIn struct {
 	Account  string `json:"account,omitempty" jsonschema:"аккаунт из tg_list_chats (по умолчанию основной)"`
 	Text     string `json:"text,omitempty" jsonschema:"текст заметки"`
@@ -425,6 +431,16 @@ with_status=true — непрочитанные и превью; active_since �
 					return nil, err
 				}
 				return core.FolderChats(ctx, s, in.Folder)
+			})
+		})
+
+	mcp.AddTool(server, &mcp.Tool{Name: "tg_find_chat", Annotations: readOnly, Description: `Быстрый поиск чата владельца по названию или @username (включая архив, без чтения сообщений): id, title, kind, archived, alias или null. Удобнее обхода папок перед tg_request_access.`},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in findChatIn) (*mcp.CallToolResult, any, error) {
+			return run(ctx, 2*time.Minute, func(ctx context.Context, s *config.Settings) (*omap.Map, error) {
+				if err := checkAccount(in.Account); err != nil {
+					return nil, err
+				}
+				return core.FindChats(ctx, s, in.Query, in.Limit)
 			})
 		})
 

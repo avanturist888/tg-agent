@@ -184,6 +184,121 @@ func FolderChats(ctx context.Context, s *config.Settings, folder string) (*omap.
 		"alias = null — чата нет в белом списке. Нужен доступ — tg_request_access(chat_id=id, reason=…)."), nil
 }
 
+// FindChats — tg_find_chat: быстрый поиск чатов владельца по названию/@username
+// (только метаданные, без сообщений) для последующего tg_request_access.
+func FindChats(ctx context.Context, s *config.Settings, query string, limit int) (*omap.Map, error) {
+	if err := onlyLocal(s); err != nil {
+		return nil, err
+	}
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, &Bad{Msg: "Укажи query — часть названия или @username чата."}
+	}
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	var (
+		rows   []tgc.DialogRow
+		known  = map[int64]config.ChatRule{}
+		hidden = map[int64]bool{}
+		err    error
+		isTG   = netOf(s) == nil
+	)
+	if n := netOf(s); n != nil {
+		for _, r := range s.HiddenChats {
+			if id, e := n.ruleChatID(r); e == nil {
+				hidden[id] = true
+			}
+		}
+		all, e := n.dialogs(ctx)
+		if e != nil {
+			return nil, e
+		}
+		for _, r := range all {
+			if hidden[r.ID] {
+				continue
+			}
+			if tgc.MatchChatQuery(query, r.Title, r.Username) {
+				rows = append(rows, r)
+				if len(rows) >= limit {
+					break
+				}
+			}
+		}
+		for _, r := range s.Rules() {
+			if id, e := n.ruleChatID(r); e == nil {
+				known[id] = r
+			}
+		}
+	} else {
+		err = tgc.Run(ctx, s, tgc.Opts{Wait: 30 * time.Second, Caller: "find_chat"}, func(ctx context.Context, c *tgc.Conn) error {
+			var e error
+			if rows, e = c.SearchMyChats(ctx, query, limit+len(s.HiddenChats)); e != nil {
+				return e
+			}
+			for _, r := range s.Rules() {
+				if id := ruleMarkedID(r, c); id != 0 {
+					known[id] = r
+				}
+			}
+			for _, r := range s.HiddenChats {
+				if id := ruleMarkedID(r, c); id != 0 {
+					hidden[id] = true
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	callerProj := CallerProject(ctx)
+	pending := map[int64]string{}
+	for _, r := range loadAccess(s) {
+		if r.Status == accessPending && r.Scope == "" && (r.Project == "" || config.SameProject(r.Project, callerProj)) {
+			pending[r.Peer] = r.ID
+		}
+	}
+	chats := make([]*omap.Map, 0, len(rows))
+	for _, r := range rows {
+		if hidden[r.ID] {
+			continue
+		}
+		item := omap.New().Set("id", r.ID).Set("title", r.Title).Set("kind", r.Kind)
+		if r.Username != "" {
+			item.Set("username", "@"+r.Username)
+		}
+		if r.Archived {
+			item.Set("archived", true)
+		}
+		item.Set("unread", r.Unread)
+		if isTG {
+			item.Set("read_inbox_max_id", r.ReadInboxMaxID)
+		}
+		if rule, ok := known[r.ID]; ok {
+			item.Set("alias", s.Ref(rule.Alias)).Set("can_read", rule.Read).Set("can_send", rule.Send)
+		} else {
+			item.Set("alias", nil)
+		}
+		if id, ok := pending[r.ID]; ok {
+			item.Set("access_request", id)
+		}
+		chats = append(chats, item)
+		if len(chats) >= limit {
+			break
+		}
+	}
+	logEvent(s, "chats_searched_meta", "query", query, "count", len(chats))
+	hint := "alias = null — чата нет в белом списке. Нужен доступ — tg_request_access(chat_id=id, reason=…)."
+	if acct := config.AccountName(); acct != "" && acct != config.MainAccount {
+		hint = fmt.Sprintf("alias = null — чата нет в белом списке. Нужен доступ — tg_request_access(chat_id=id, account=%q, reason=…).", acct)
+	}
+	return omap.New().Set("query", query).Set("count", len(chats)).Set("chats", chats).Set("hint", hint), nil
+}
+
 // ── запросы доступа ──────────────────────────────────────────────────────
 
 type accessRequest struct {

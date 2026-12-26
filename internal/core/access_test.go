@@ -90,6 +90,9 @@ func TestFoldersClosedForRemoteAgents(t *testing.T) {
 	if _, err := FolderChats(ctx, s, "Работа"); !errors.As(err, &d) {
 		t.Errorf("tg_folder_chats: %v", err)
 	}
+	if _, err := FindChats(ctx, s, "Работа", 10); !errors.As(err, &d) {
+		t.Errorf("tg_find_chat: %v", err)
+	}
 	if _, err := RequestAccess(ctx, s, 1, true, false, "нужно", false); !errors.As(err, &d) {
 		t.Errorf("tg_request_access: %v", err)
 	}
