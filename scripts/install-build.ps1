@@ -70,6 +70,38 @@ function Remove-OldBackups([string]$BinDir, [string[]]$ExpectedNames, [int]$Keep
     }
     return $removed
 }
+function Remove-OldReleaseDirs([string]$ArtifactsDir, [int]$Keep) {
+    if ($Keep -lt 1) { return 0 }
+    $releaseDir = Split-Path -Parent ($ArtifactsDir.TrimEnd([char[]]'\/'))
+    if (-not $releaseDir) { return 0 }
+    $buildsRoot = Split-Path -Parent $releaseDir
+    if (-not $buildsRoot -or -not ([IO.Path]::GetFileName($buildsRoot)).Equals('tgagent-builds', [StringComparison]::OrdinalIgnoreCase)) {
+        return 0
+    }
+    $rootItem = Get-Item -LiteralPath $buildsRoot -ErrorAction SilentlyContinue
+    if (-not $rootItem -or ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        return 0
+    }
+    $currentNorm = $releaseDir.TrimEnd([char[]]'\/')
+    $oldDirs = @(Get-ChildItem -LiteralPath $buildsRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object {
+            ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+            $_.Name -imatch '^(rel|local)-' -and
+            -not $currentNorm.Equals($_.FullName.TrimEnd([char[]]'\/'), [StringComparison]::OrdinalIgnoreCase)
+        } |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -Skip ($Keep - 1))
+    $removed = 0
+    foreach ($d in $oldDirs) {
+        try {
+            [IO.Directory]::Delete($d.FullName, $true)
+            $removed++
+        } catch {
+            Write-Warning "rotate tgagent-builds: $($d.Name): $_"
+        }
+    }
+    return $removed
+}
 Push-Location $Root
 try {
     Assert-PlainPath $Artifacts
@@ -175,6 +207,12 @@ try {
     if ($startErrors.Count) { throw ("Service restart failed:`n" + ($startErrors -join "`n")) }
     $pruned = Remove-OldBackups -BinDir (Join-Path $Root 'bin') -ExpectedNames $expected -Keep $KeepOld -CurrentStamp $stamp
     if ($pruned -gt 0) { Write-Host "Удалено устаревших резервных файлов: $pruned (оставлено последних поколений: $KeepOld)." }
+    try {
+        $prunedBuilds = Remove-OldReleaseDirs -ArtifactsDir $Artifacts -Keep $KeepOld
+        if ($prunedBuilds -gt 0) { Write-Host "Удалено устаревших каталогов сборок: $prunedBuilds (оставлено последних: $KeepOld)." }
+    } catch {
+        Write-Warning "rotate tgagent-builds: $_"
+    }
     Write-Host "Файлы установлены: $(Join-Path $Root 'bin'), сборка $build; прежние файлы: *.old-$stamp.*"
 } finally {
     if ($installLock) { $installLock.Dispose() }
