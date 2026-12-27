@@ -382,6 +382,7 @@ type sendIn struct {
 
 type listDraftsIn struct {
 	Status string `json:"status,omitempty" jsonschema:"pending, approved, scheduled, sent, cancelled, expired"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"максимум завершённых черновиков на аккаунт (по умолчанию 20, макс. 200; активные всегда включены)"`
 }
 
 type draftIDIn struct {
@@ -811,10 +812,10 @@ sticker: '<pack>/<id>' из tg_stickers (без text/files). files: до 10 пу
 			})
 		})
 
-	mcp.AddTool(server, &mcp.Tool{Name: "tg_list_drafts", Annotations: readOnly, Description: `Список черновиков и их статусов (pending, approved, scheduled, sent, cancelled, expired).`},
+	mcp.AddTool(server, &mcp.Tool{Name: "tg_list_drafts", Annotations: readOnly, Description: `Список черновиков и их статусов (pending, approved, scheduled, sent, cancelled, expired). Завершённые обрезаются до limit последних (по умолчанию 20; при обрезке есть omitted).`},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in listDraftsIn) (*mcp.CallToolResult, any, error) {
 			return run(ctx, time.Minute, func(ctx context.Context, s *config.Settings) (*omap.Map, error) {
-				return core.ListDrafts(s, in.Status)
+				return core.ListDraftsLimit(s, in.Status, in.Limit)
 			})
 		})
 

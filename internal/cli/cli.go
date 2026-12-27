@@ -657,6 +657,7 @@ func cmdRead(ctx context.Context, args []string) int {
 func cmdDrafts(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("drafts", flag.ContinueOnError)
 	status := fs.String("status", "", "pending / approved / scheduled / sent / cancelled / expired")
+	limit := fs.Int("limit", 0, "максимум завершённых черновиков для --json (0 — все, до 200)")
 	asJSON := fs.Bool("json", false, "вывести JSON")
 	if _, err := parse(fs, args); err != nil {
 		return 2
@@ -665,14 +666,21 @@ func cmdDrafts(ctx context.Context, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	if *asJSON {
+		lim := *limit
+		if lim == 0 {
+			lim = core.MaxListDraftsLimit
+		}
+		out, err := core.ListDraftsLimit(s, *status, lim)
+		if err != nil {
+			return fail(err)
+		}
+		printJSON(out)
+		return 0
+	}
 	drafts, err := outbox.New(s.DataDir()).List(*status)
 	if err != nil {
 		return fail(err)
-	}
-	if *asJSON {
-		out, _ := core.ListDrafts(s, *status)
-		printJSON(out)
-		return 0
 	}
 	if len(drafts) == 0 {
 		fmt.Println("Черновиков нет.")

@@ -1999,15 +1999,76 @@ func SendDraft(ctx context.Context, s *config.Settings, draftID, confirmation st
 	return result, nil
 }
 
-// ListDrafts — tg_list_drafts.
+const (
+	// DefaultListDraftsLimit — сколько последних завершённых черновиков отдаёт
+	// tg_list_drafts на аккаунт по умолчанию. Активные (pending/approved/scheduled)
+	// включаются всегда и не обрезаются.
+	DefaultListDraftsLimit = 20
+	MaxListDraftsLimit     = 200
+)
+
+func isCappableDraft(d *outbox.Draft, now time.Time) bool {
+	switch d.Status {
+	case outbox.Cancelled, outbox.Expired:
+		return true
+	case outbox.Sent:
+		// Нативное отложенное (schedule_at) ещё ждёт публикации или опубликовано
+		// менее суток назад — не прячем под лимит (как и outbox при уборке),
+		// чтобы агент успел забрать настоящий message_id.
+		if d.HasScheduledPending() {
+			return false
+		}
+		if d.ScheduleAt != nil && d.ScheduleAt.After(now.Add(-24*time.Hour)) {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// ListDrafts — tg_list_drafts со стандартным лимитом завершённых черновиков.
 func ListDrafts(s *config.Settings, status string) (*omap.Map, error) {
+	return ListDraftsLimit(s, status, 0)
+}
+
+// ListDraftsLimit — tg_list_drafts: все активные (и недавно/ещё отложенные)
+// черновики плюс не более limit последних завершённых (sent/cancelled/expired) на аккаунт.
+func ListDraftsLimit(s *config.Settings, status string, limit int) (*omap.Map, error) {
+	if limit < 0 {
+		return nil, &Bad{Msg: "limit не может быть отрицательным."}
+	}
+	if limit == 0 {
+		limit = DefaultListDraftsLimit
+	}
+	if limit > MaxListDraftsLimit {
+		limit = MaxListDraftsLimit
+	}
 	drafts, err := outbox.New(s.DataDir()).List(status)
 	if err != nil {
 		return nil, err
 	}
-	rows := make([]*omap.Map, 0, len(drafts))
+	now := time.Now()
+	visible := make([]*outbox.Draft, 0, len(drafts))
+	cappableTotal := 0
 	for _, d := range drafts {
 		if visibleDraft(s, d) != nil {
+			continue
+		}
+		visible = append(visible, d)
+		if isCappableDraft(d, now) {
+			cappableTotal++
+		}
+	}
+	omitted := 0
+	if cappableTotal > limit {
+		omitted = cappableTotal - limit
+	}
+	rows := make([]*omap.Map, 0, len(visible)-omitted)
+	skippedCappable := 0
+	for _, d := range visible {
+		if isCappableDraft(d, now) && skippedCappable < omitted {
+			skippedCappable++
 			continue
 		}
 		row := omap.New().Set("id", d.ID).Set("chat", s.Ref(d.Chat))
@@ -2052,7 +2113,11 @@ func ListDrafts(s *config.Settings, status string) (*omap.Map, error) {
 	if s.Agent == nil && config.Multi() {
 		out.Set("account", config.AccountName())
 	}
-	return out.Set("send_policy", s.SendPolicy).Set("drafts", rows), nil
+	out.Set("send_policy", s.SendPolicy).Set("drafts", rows)
+	if omitted > 0 {
+		out.Set("omitted", omitted)
+	}
+	return out, nil
 }
 
 // CancelDraft — tg_cancel_draft / tg reject.

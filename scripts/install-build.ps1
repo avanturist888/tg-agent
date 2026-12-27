@@ -94,6 +94,15 @@ function Remove-OldReleaseDirs([string]$ArtifactsDir, [int]$Keep) {
     $removed = 0
     foreach ($d in $oldDirs) {
         try {
+            if (($d.Attributes -band [IO.FileAttributes]::ReadOnly) -ne 0) {
+                $d.Attributes = $d.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+            }
+            Get-ChildItem -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue |
+                Where-Object {
+                    ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+                    ($_.Attributes -band [IO.FileAttributes]::ReadOnly) -ne 0
+                } |
+                ForEach-Object { $_.Attributes = $_.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly) }
             [IO.Directory]::Delete($d.FullName, $true)
             $removed++
         } catch {
