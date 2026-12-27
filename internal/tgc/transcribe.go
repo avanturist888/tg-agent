@@ -53,14 +53,14 @@ func (c TranscriptCache) Put(key string, got Transcript) {
 // STTHint — что делать, если Telegram не расшифровал.
 const STTHint = "скачай голосовое через tg_download_file и расшифруй своим STT (whisper и т.п.)"
 
-// TranscribeTimeout — сколько ждать финала: ~0,1 с работы на секунду записи,
-// с тройным запасом, но не дольше 5 минут.
+// TranscribeTimeout — сколько ждать финала от Telegram: ~0,3 с на секунду
+// записи с запасом 30 с, но не дольше 90 с (укладываемся в 3m таймаут MCP).
 func TranscribeTimeout(duration *float64) time.Duration {
 	d := 60.0
 	if duration != nil {
 		d = *duration
 	}
-	return time.Duration(min(300.0, 30.0+0.3*d) * float64(time.Second))
+	return time.Duration(min(90.0, 30.0+0.3*d) * float64(time.Second))
 }
 
 // EngineTelegram — встроенная расшифровка Telegram.
@@ -79,12 +79,6 @@ type Transcript struct {
 	NoSpeech bool
 	// LocalError — своя расшифровка сорвалась, поэтому Telegram
 	LocalError string
-}
-
-// Stale — расшифровку стоит переделать: это Telegram, а язык речи никто не
-// проверял (запись до своей расшифровки), и теперь есть GigaAM.
-func (t Transcript) Stale(o STT) bool {
-	return o.Local != nil && t.Engine == EngineTelegram && t.Language == ""
 }
 
 // LocalResult — ответ своей расшифровки (GigaAM).
@@ -260,6 +254,12 @@ func spoilerTranscript(msg *omap.Map) {
 	msg.Set("transcript_hint", "запись под спойлером — открыть её может только владелец: tg_request_spoiler")
 }
 
+// readChatMaxLocalSec — голосовые длиннее этого порога в tg_read_chat не
+// гоняются через локальный GigaAM синхронно (на CPU они не укладываются в
+// короткое окно чтения чата): сразу пробуем быстрый Telegram, а полная
+// расшифровка — через tg_transcribe.
+const readChatMaxLocalSec = 90.0
+
 // AttachTranscripts дописывает расшифровку к голосовым и кружкам. Чтение
 // чата не должно висеть минутами: ждём в пределах общего бюджета, остальное
 // агент доводит через tg_transcribe. Записи берутся заново одним запросом:
@@ -268,7 +268,7 @@ func spoilerTranscript(msg *omap.Map) {
 func (c *Conn) AttachTranscripts(ctx context.Context, t Target, msgs []*omap.Map, cache TranscriptCache, budget int, o STT, allow SpoilerAllow) {
 	window := 20 * time.Second
 	if o.Local != nil {
-		window = time.Minute // своя расшифровка: скачать и прогнать модель
+		window = 35 * time.Second // короткий бюджет чтения чата (хватает на холодный старт + короткую запись)
 	}
 	deadline := time.Now().Add(window)
 	var (
@@ -317,7 +317,7 @@ func (c *Conn) AttachTranscripts(ctx context.Context, t Target, msgs []*omap.Map
 			continue
 		}
 		key := TranscriptKey(t.MarkedID(), v)
-		if cached, ok := cache.Get(key); ok && !cached.Stale(o) {
+		if cached, ok := cache.Get(key); ok {
 			ApplyTranscript(msg, cached)
 			continue
 		}
@@ -335,13 +335,17 @@ func (c *Conn) AttachTranscripts(ctx context.Context, t Target, msgs []*omap.Map
 				dur = &f
 			}
 		}
-		lctx, cancel := context.WithDeadline(ctx, deadline)
-		local, ok := c.LocalMessage(lctx, v, o)
-		cancel()
-		if ok {
-			ApplyTranscript(msg, local)
-			cache.Put(key, local)
-			continue
+		var local Transcript
+		if o.Local != nil && (dur == nil || *dur <= readChatMaxLocalSec) {
+			lctx, cancel := context.WithDeadline(ctx, deadline)
+			var ok bool
+			local, ok = c.LocalMessage(lctx, v, o)
+			cancel()
+			if ok {
+				ApplyTranscript(msg, local)
+				cache.Put(key, local)
+				continue
+			}
 		}
 		verifyVoice := func() error {
 			m, _, err := c.Message(ctx, t, id)

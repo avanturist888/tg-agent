@@ -551,22 +551,36 @@ func maxTranscribe(ctx context.Context, s *config.Settings, rule config.ChatRule
 	if cached, ok := cache.Get(key); ok && (engine == "" || engine == "auto" || strings.HasPrefix(cached.Engine, engine)) {
 		return cached, dur, nil
 	}
+	callDeadline := time.Now().Add(transcribeCallBudget)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(callDeadline) {
+		callDeadline = dl
+	}
 	var tried tgc.Transcript
 	if local.Local != nil {
-		file, err := maxDownload(ctx, c, chatID, m, local.Dir, local.MaxBytes)
-		if err != nil {
-			tried.LocalError = "голосовое не скачалось: " + err.Error()
-		} else if got, ok := tgc.LocalFile(ctx, file.Path, local); ok {
-			cache.Put(key, got)
-			return got, dur, nil
-		} else {
-			tried = got
+		if lim := localSTTBudget(engine, callDeadline); lim > 0 {
+			file, err := maxDownload(ctx, c, chatID, m, local.Dir, local.MaxBytes)
+			if err != nil {
+				tried.LocalError = "голосовое не скачалось: " + err.Error()
+			} else {
+				lctx, cancel := context.WithTimeout(ctx, lim)
+				got, ok := tgc.LocalFile(lctx, file.Path, local)
+				cancel()
+				if ok {
+					cache.Put(key, got)
+					return got, dur, nil
+				}
+				tried = got
+			}
 		}
 	}
 	if attachType(a) != "AUDIO" {
 		return tried, dur, &Bad{Msg: "Кружок MAX сам не расшифровывает, а своя расшифровка не вышла: " + tried.LocalError}
 	}
-	srv, err := c.Transcribe(ctx, chatID, m.ID, attachInt(a, "audioId"), 90*time.Second)
+	srvWait := min(90*time.Second, time.Until(callDeadline))
+	if srvWait <= 0 {
+		return tgc.Transcript{Status: "pending", Engine: "max", Language: tried.Language, LocalError: tried.LocalError}, dur, nil
+	}
+	srv, err := c.Transcribe(ctx, chatID, m.ID, attachInt(a, "audioId"), srvWait)
 	if err != nil {
 		return tried, dur, err
 	}
@@ -604,6 +618,7 @@ func maxAttachTranscripts(ctx context.Context, s *config.Settings, rule config.C
 	msgs []maxc.Message, out []*omap.Map) {
 	budget := s.TranscribePerCall
 	cache := tgc.TranscriptCache{Dir: s.DataDir()}
+	deadline := time.Now().Add(35 * time.Second)
 	for i := range msgs {
 		a := maxMedia(&msgs[i])
 		if a == nil || !maxIsVoice(a) {
@@ -614,12 +629,14 @@ func maxAttachTranscripts(ctx context.Context, s *config.Settings, rule config.C
 			tgc.ApplyTranscript(out[i], cached)
 			continue
 		}
-		if budget <= 0 {
+		if budget <= 0 || time.Until(deadline) < 5*time.Second {
 			out[i].Set("transcript_status", "not_requested").Set("transcript", nil)
 			continue
 		}
 		budget--
-		got, _, err := maxTranscribe(ctx, s, rule, c, chatID, &msgs[i], "")
+		mctx, cancel := context.WithDeadline(ctx, deadline)
+		got, _, err := maxTranscribe(mctx, s, rule, c, chatID, &msgs[i], "")
+		cancel()
 		if err != nil {
 			out[i].Set("transcript_status", "error").Set("transcript", nil).Set("transcript_error", err.Error())
 			continue

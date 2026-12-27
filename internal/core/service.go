@@ -937,6 +937,10 @@ func TranscribeMessage(ctx context.Context, s *config.Settings, chat string, mes
 		local.Local = nil
 	}
 	cache := tgc.TranscriptCache{Dir: s.DataDir()}
+	callDeadline := time.Now().Add(transcribeCallBudget)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(callDeadline) {
+		callDeadline = dl
+	}
 	var (
 		key       string // tgc.TranscriptKey: чат по marked id и сама запись, не alias
 		duration  *float64
@@ -978,7 +982,7 @@ func TranscribeMessage(ctx context.Context, s *config.Settings, chat string, mes
 			return err
 		}
 		key = tgc.TranscriptKey(t.MarkedID(), msg)
-		if cached, ok := cache.Get(key); ok && !cached.Stale(local) &&
+		if cached, ok := cache.Get(key); ok &&
 			(engine == "" || engine == "auto" || strings.HasPrefix(cached.Engine, engine)) {
 			cachedHit = &cached
 			return nil
@@ -1005,19 +1009,30 @@ func TranscribeMessage(ctx context.Context, s *config.Settings, chat string, mes
 		return out, nil
 	}
 	if path != "" {
-		done, ok := tgc.LocalFile(ctx, path, local)
-		if ok {
-			cache.Put(key, done)
-			logEvent(s, "transcribe", "chat", rule.Alias, "message_id", messageID, "status", "done", "engine", done.Engine)
-			out := omap.New().Set("chat", s.Ref(rule.Alias)).Set("message_id", messageID).Set("duration", durVal(duration)).
-				Set("cached", false)
-			tgc.ApplyTranscript(out, done)
-			return out, nil
+		if lim := localSTTBudget(engine, callDeadline); lim > 0 {
+			lctx, cancel := context.WithTimeout(ctx, lim)
+			done, ok := tgc.LocalFile(lctx, path, local)
+			cancel()
+			if ok {
+				cache.Put(key, done)
+				logEvent(s, "transcribe", "chat", rule.Alias, "message_id", messageID, "status", "done", "engine", done.Engine)
+				out := omap.New().Set("chat", s.Ref(rule.Alias)).Set("message_id", messageID).Set("duration", durVal(duration)).
+					Set("cached", false)
+				tgc.ApplyTranscript(out, done)
+				return out, nil
+			}
+			tried = done
 		}
-		tried = done
 	}
 	deadline = time.Now().Add(tgc.TranscribeTimeout(duration))
-	for {
+	if deadline.After(callDeadline) {
+		deadline = callDeadline
+	}
+	for time.Now().Before(deadline) {
+		stepWait := min(8*time.Second, time.Until(deadline))
+		if stepWait < time.Second {
+			stepWait = time.Second
+		}
 		err := tgc.Run(ctx, s, tgc.Opts{}, func(ctx context.Context, c *tgc.Conn) error {
 			t, err := resolveReadTarget(ctx, s, c, rule, isPublic)
 			if err != nil {
@@ -1034,7 +1049,7 @@ func TranscribeMessage(ctx context.Context, s *config.Settings, chat string, mes
 				}
 				return nil
 			}
-			got, err = c.Transcribe(ctx, t, messageID, 8*time.Second, verifyVoice)
+			got, err = c.Transcribe(ctx, t, messageID, stepWait, verifyVoice)
 			if tgc.RPCMessage(err) != "" {
 				rpcErr = err
 				return nil
@@ -1062,10 +1077,14 @@ func TranscribeMessage(ctx context.Context, s *config.Settings, chat string, mes
 		if got.Status == "done" || !time.Now().Before(deadline) {
 			break
 		}
+		wait := min(4*time.Second, time.Until(deadline))
+		if wait <= 0 {
+			break
+		}
 		select { // сессия свободна — пусть поработают другие
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(4 * time.Second):
+		case <-time.After(wait):
 		}
 	}
 	got.Engine, got.Language, got.LocalError = tgc.EngineTelegram, tried.Language, tried.LocalError
@@ -1076,6 +1095,31 @@ func TranscribeMessage(ctx context.Context, s *config.Settings, chat string, mes
 	out := omap.New().Set("chat", s.Ref(rule.Alias)).Set("message_id", messageID).Set("duration", durVal(duration)).Set("cached", false)
 	tgc.ApplyTranscript(out, got)
 	return out, nil
+}
+
+// transcribeCallBudget — единый потолок времени одного вызова tg_transcribe
+// (ниже 3m0s транспортного таймаута MCP с запасом на остановку воркера и сеть).
+const transcribeCallBudget = 150 * time.Second
+
+// localSTTBudget — сколько отдать локальному GigaAM в пределах callDeadline,
+// оставляя резерв на откат к Telegram/MAX.
+func localSTTBudget(engine string, callDeadline time.Time) time.Duration {
+	rem := time.Until(callDeadline)
+	if rem < 10*time.Second {
+		return 0
+	}
+	capDur, reserve := 75*time.Second, 60*time.Second
+	if engine == "gigaam" {
+		capDur, reserve = 120*time.Second, 20*time.Second
+	}
+	if reserve > rem/2 {
+		reserve = rem / 2
+	}
+	lim := min(capDur, rem-reserve)
+	if lim < 5*time.Second {
+		return 0
+	}
+	return lim
 }
 
 // localSTT — своя расшифровка (GigaAM), если она установлена: русскую речь
