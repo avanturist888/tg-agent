@@ -35,10 +35,11 @@ func spoilerEnv(t *testing.T, msgs ...tg.MessageClass) (*config.Settings, *[]*ac
 	t.Helper()
 	s := watchEnv(t)
 	s.BotToken, s.ApprovalChatID, s.ApprovalTimeoutSec = "1:x", 1, 5
-	oldFetch, oldSend, oldFinish, oldTell := fetchSpoilerMessages, sendAccessCard, finishAccessCard, tellAgentAccess
+	oldFetch, oldSend, oldFinish, oldTell, oldPin := fetchSpoilerMessages, sendAccessCard, finishAccessCard, tellAgentAccess, pinBot
+	pinBot = func(context.Context, *config.Settings, string, any, any) error { return nil }
 	t.Cleanup(func() {
 		accessTells.Wait()
-		fetchSpoilerMessages, sendAccessCard, finishAccessCard, tellAgentAccess = oldFetch, oldSend, oldFinish, oldTell
+		fetchSpoilerMessages, sendAccessCard, finishAccessCard, tellAgentAccess, pinBot = oldFetch, oldSend, oldFinish, oldTell, oldPin
 	})
 	fetchSpoilerMessages = func(_ context.Context, _ *config.Settings, rule config.ChatRule, _ bool, ids []int) (int64, *tgc.Batch, error) {
 		if rule.Alias != "test" {

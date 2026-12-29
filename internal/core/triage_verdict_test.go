@@ -48,9 +48,10 @@ func triageAgentEnv(t *testing.T) *triageFake {
 	full.BotToken, full.ApprovalChatID, full.SendPolicy, full.MaxLimit = "1:x", 1, "bot_approval", 100
 	f := &triageFake{full: full}
 	f.s = full.Restrict(&config.Agent{Name: "cerberus", Role: config.RoleTriage})
-	oldDeliver, oldArchive, oldCall, oldNames := triageDeliver, triageArchive, botCall, triageUsernames
+	oldDeliver, oldArchive, oldCall, oldNames, oldPin := triageDeliver, triageArchive, botCall, triageUsernames, pinBot
+	pinBot = func(context.Context, *config.Settings, string, any, any) error { return nil }
 	t.Cleanup(func() {
-		triageDeliver, triageArchive, botCall, triageUsernames = oldDeliver, oldArchive, oldCall, oldNames
+		triageDeliver, triageArchive, botCall, triageUsernames, pinBot = oldDeliver, oldArchive, oldCall, oldNames, oldPin
 	})
 	triageUsernames = func(context.Context, *config.Settings, int64) ([]string, error) {
 		t.Error("имя спрошено, хотя правил по @username нет")

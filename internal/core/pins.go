@@ -8,6 +8,7 @@ package core
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -89,6 +90,120 @@ func sweepPins(ctx context.Context, s *config.Settings) {
 			continue // ещё ждёт владельца
 		}
 		unpinDraftCard(ctx, s, id)
+	}
+	sweepAccessPins(ctx, s)
+}
+
+// isPermanentPinError — постоянный отказ Bot API (400/403: карточка удалена,
+// чат очищен, нет прав), который бессмысленно повторять каждую минуту.
+func isPermanentPinError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "bad request:") || strings.Contains(msg, "forbidden:")
+}
+
+// pinAccessCard — закрепить карточку запроса доступа в чате с ботом, чтобы
+// она не потерялась в потоке автоодобрений, пока ждёт решения владельца.
+func pinAccessCard(ctx context.Context, s *config.Settings, reqID string, cardID int64) {
+	if !s.BotReady() || cardID == 0 {
+		return
+	}
+	if err := pinBot(ctx, s, "pinChatMessage", map[string]any{
+		"chat_id": s.ApprovalChatID, "message_id": cardID, "disable_notification": true,
+	}, nil); err != nil {
+		logEvent(s, "access_pin_failed", "request_id", reqID, "message_id", cardID, "error", err.Error())
+		if isPermanentPinError(err) {
+			_ = editAccess(s, func(m map[string]*accessRequest) bool {
+				if r := m[reqID]; r != nil && r.CardID == cardID && !r.PinGaveUp {
+					r.PinGaveUp = true
+					return true
+				}
+				return false
+			})
+		}
+		return
+	}
+	alreadyDecided := false
+	if err := editAccess(s, func(m map[string]*accessRequest) bool {
+		r := m[reqID]
+		if r == nil || r.CardID != cardID {
+			return false
+		}
+		r.Pinned = true
+		if r.Status != accessPending {
+			alreadyDecided = true
+		}
+		return true
+	}); err != nil {
+		logEvent(s, "access_pin_failed", "request_id", reqID, "message_id", cardID, "error", err.Error())
+		return
+	}
+	if alreadyDecided {
+		// Владелец успел решить запрос, пока шёл pinChatMessage: Pinned=true уже
+		// записан, unpinAccessCard снимет его только после успешного открепления.
+		unpinAccessCard(ctx, s, reqID, cardID)
+	}
+}
+
+// unpinAccessCard — запрос доступа решён: снять закрепление с его карточки.
+func unpinAccessCard(ctx context.Context, s *config.Settings, reqID string, cardID int64) {
+	if !s.BotReady() || cardID == 0 {
+		return
+	}
+	if err := pinBot(ctx, s, "unpinChatMessage", map[string]any{
+		"chat_id": s.ApprovalChatID, "message_id": cardID,
+	}, nil); err != nil {
+		logEvent(s, "access_unpin_failed", "request_id", reqID, "message_id", cardID, "error", err.Error())
+		if !isPermanentPinError(err) {
+			return
+		}
+	}
+	_ = editAccess(s, func(m map[string]*accessRequest) bool {
+		if r := m[reqID]; r != nil && r.CardID == cardID && r.Pinned {
+			r.Pinned = false
+			return true
+		}
+		return false
+	})
+}
+
+// sweepAccessPins — дозакрепить ждущие карточки доступа (после сбоя Bot API
+// или обновления службы) и открепить уже решённые, если unpin не прошёл сразу.
+func sweepAccessPins(ctx context.Context, s *config.Settings) {
+	if !s.BotReady() {
+		return
+	}
+	for _, r := range loadAccess(s) {
+		if ctx.Err() != nil {
+			return
+		}
+		if r.CardID == 0 {
+			continue
+		}
+		if r.Status == accessPending {
+			if !r.Pinned && !r.PinGaveUp {
+				pinAccessCard(ctx, s, r.ID, r.CardID)
+			}
+			continue
+		}
+		if !r.Pinned {
+			continue
+		}
+		unpinAccessCard(ctx, s, r.ID, r.CardID)
+		if !r.Decided.IsZero() && time.Since(r.Decided) > retellGiveUp {
+			if cur := loadAccess(s)[r.ID]; cur != nil && cur.Pinned {
+				logEvent(s, "access_unpin_gave_up", "request_id", r.ID, "message_id", r.CardID)
+				_ = editAccess(s, func(m map[string]*accessRequest) bool {
+					if c := m[r.ID]; c != nil && c.Pinned {
+						c.Pinned = false
+						return true
+					}
+					return false
+				})
+			}
+		}
 	}
 }
 

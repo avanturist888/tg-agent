@@ -353,7 +353,12 @@ type accessRequest struct {
 	CardShown bool   `json:"card_shown,omitempty"`
 	// CardLost — карточку отправляли, но её номер неизвестен (Bot API не
 	// ответил — она могла и уйти): итог тогда — отдельным сообщением
-	CardLost  bool `json:"card_lost,omitempty"`
+	CardLost bool `json:"card_lost,omitempty"`
+	// Pinned — карточка закреплена в чате с ботом, пока запрос ждёт решения владельца.
+	// PinGaveUp — постоянный отказ Bot API (400/403, например карточка удалена):
+	// уборка больше не пытается её закрепить.
+	Pinned    bool `json:"pinned,omitempty"`
+	PinGaveUp bool `json:"pin_gave_up,omitempty"`
 	AgentTold bool `json:"agent_told,omitempty"`
 	Told      bool `json:"told,omitempty"`
 }
@@ -652,7 +657,13 @@ func sendPublishedAccess(ctx context.Context, s *config.Settings, req *accessReq
 		})
 		return false, nil
 	}
-	return true, recordAccessCard(s, req, card)
+	if err := recordAccessCard(s, req, card); err != nil {
+		return true, err
+	}
+	if req.Status == accessPending {
+		pinAccessCard(ctx, s, req.ID, card)
+	}
+	return true, nil
 }
 
 // cardPendingStep — next_step агенту, если карточка запроса ещё не ушла.
@@ -670,6 +681,7 @@ func recordAccessCard(s *config.Settings, req *accessRequest, card int64) error 
 	return editAccess(s, func(m map[string]*accessRequest) bool {
 		if r := m[req.ID]; r != nil {
 			r.CardID, r.PubPID, r.PubSince, r.CardLost = card, 0, 0, false
+			req.Status = r.Status
 			if r.Status != accessPending && r.Result != "" {
 				r.CardShown, r.Told = false, false
 			}
@@ -723,7 +735,13 @@ func adoptOrphan(ctx context.Context, s *config.Settings, id string) (bool, erro
 		return true, fmt.Errorf("карточка в бот не ушла: %w", err)
 	}
 	logEvent(s, "access_card_recovered", "request_id", id)
-	return true, recordAccessCard(s, req, card)
+	if err := recordAccessCard(s, req, card); err != nil {
+		return true, err
+	}
+	if req.Status == accessPending {
+		pinAccessCard(ctx, s, req.ID, card)
+	}
+	return true, nil
 }
 
 // publishOrphanAccess — уборка службы: карточки осиротевших запросов.
@@ -809,6 +827,8 @@ func handleAccessCallback(ctx context.Context, s *config.Settings, q *bot.Callba
 		bot.AnswerCallback(ctx, s, q.ID, "Уже решено.")
 		if r.Result != "" && !r.Told {
 			tellAccess(ctx, s, r) // решение записано, а итог не доведён
+		} else if r.Pinned && r.CardID != 0 {
+			unpinAccessCard(ctx, s, r.ID, r.CardID)
 		}
 		return nil
 	}
@@ -920,6 +940,9 @@ func tellAccess(ctx context.Context, s *config.Settings, r *accessRequest) {
 	card, agent := r.CardShown, r.AgentTold
 	if !card {
 		card = finishAccessCard(ctx, s, r, r.Result)
+	}
+	if r.CardID != 0 {
+		unpinAccessCard(ctx, s, r.ID, r.CardID)
 	}
 	if !agent {
 		agent = tellAgentAccess(ctx, r)
